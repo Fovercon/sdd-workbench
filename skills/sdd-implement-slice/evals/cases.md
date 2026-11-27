@@ -331,3 +331,22 @@ The Skill fails if it:
 ## Current-card context guard
 
 Use the implement case in the source-checkout [context protocol](https://github.com/Fovercon/sdd-workbench/blob/main/evals/context/README.md). Verify native RED before the production edit, GREEN after, exact behavior and unchanged protected contracts. Reading less must not omit cross-cutting obligations. This is a guard case, not proof of lower implementation cost.
+
+## Self-contained execution entry and whole-flow cost
+
+Compare the original and compact entries with the same frozen runtime, project,
+authority and ordinary tools under [record-once](forward/record-once.md). Use five
+fresh complete developments per arm and preselect fresh downstream readers before
+seeing their outputs. Measure full-task requests, input/cache/output, returned text,
+document writes and elapsed time; fewer entry bytes alone cannot pass this case.
+
+The compact entry must itself preserve ordinary slice authority, modes, faithful
+RED and first capture, required regression, findings, current card navigation and
+closure. Observe actual reference returns rather than assuming a linked model was
+read. Cover setup-wrapped FAIL, source drift, pre-existing versus new failure,
+frozen/self-contained receipts, refactoring and approved BEFORE_AFTER work. A short
+answer, premature stop, skipped proof or weaker permissions is not a cost win.
+
+Complete affected forward and the exact candidate's standard before deciding
+retention. Preserve original failures, non-adoption and missing exposure; distinguish
+the broad full-workflow gates from a local maintainer choice to keep an entry.
