@@ -60,14 +60,16 @@ Choose `LIGHT`, `STANDARD`, or `DETAILED` using [references/granularity-model.md
 
 Record the selected mode and one-sentence rationale in the Plan. Increase detail only where risk or ambiguity demands it.
 
-At `LIGHT` depth, use the compact contract shape in the artifact templates. Keep
+At `LIGHT` depth, use [references/light-plan.md](references/light-plan.md). Keep
 the signature, implementation and acceptance checks for one local behavior in the
 same slice; expand the current card when execution is the next authorized action
 or a card was explicitly requested.
 
 ### 3. Write the design contract
 
-Use [references/artifact-templates.md](references/artifact-templates.md) and define:
+Use the selected mode's artifact shape: `LIGHT` reads the short
+[light planning reference](references/light-plan.md); `STANDARD` and `DETAILED` use
+[the complete templates](references/artifact-templates.md). All modes define:
 
 - scope and mapping to Spec requirements;
 - affected system boundaries and responsibilities;
@@ -81,7 +83,11 @@ When a proposal adds abstraction, a dependency or custom state/recovery machiner
 apply the [design economics check](references/granularity-model.md#design-economics)
 inside the existing decision record before selecting it.
 
-Describe interfaces precisely enough to review compatibility. Cover the design as views, not prose alone; express them as Mermaid diagrams inside the Plan unless the repository establishes another durable format. At `STANDARD` depth the design contract includes:
+Describe interfaces precisely enough to review compatibility. `LIGHT` uses a prose
+boundary/choice and proof record, adding a view when a relationship needs it. For
+`STANDARD` and `DETAILED`, cover design as views, not prose alone; express them as
+Mermaid diagrams inside the Plan unless the repository establishes another durable
+format. At `STANDARD` depth the design contract includes:
 
 - a system context view: the system boundary, external actors, services, and data stores, and their interactions;
 - an end-to-end business flow view: how each primary user journey travels through the system, including the principal failure and retry paths;
@@ -144,7 +150,8 @@ Before implementing a slice, expand only that slice into a short-lived execution
 Give each new embedded card revision a real, stable heading. Keep its title and
 current/closed state outside that heading, so closing a slice preserves the
 target of its citations. Retain prior revisions and established stable card
-identities; follow the [card template](references/artifact-templates.md#current-slice-execution-card).
+identities. `LIGHT` uses the [short reference's complete card](references/light-plan.md#current-card);
+`STANDARD` and `DETAILED` use the [full card template](references/artifact-templates.md#current-slice-execution-card).
 
 Keep the project's source-of-truth map consistent with the actual artifacts: the
 stable Plan owns design; Tasks owns slices/dependencies and, for small work, the
@@ -177,8 +184,8 @@ Report uncovered requirements and contradictions instead of hiding them through 
 
 Return or update:
 
-1. `plan.md`, using the durable design-contract template.
-2. `tasks.md`, using the vertical-slice template.
+1. `plan.md`, using the selected mode's durable design-contract shape.
+2. `tasks.md`, using the selected mode's behavior-slice shape.
 3. One current execution card when implementation is the next authorized action.
 4. A concise planning summary containing:
    - status;
@@ -193,5 +200,6 @@ Preserve existing approved decisions when revising artifacts. Make changes as ex
 ## References
 
 - Planning depth and slice-quality rules: [references/granularity-model.md](references/granularity-model.md)
-- Reusable artifact templates: [references/artifact-templates.md](references/artifact-templates.md)
+- LIGHT artifacts and current card: [references/light-plan.md](references/light-plan.md)
+- STANDARD/DETAILED artifacts and card: [references/artifact-templates.md](references/artifact-templates.md)
 - Behavioral evaluation cases: [evals/cases.md](evals/cases.md)
