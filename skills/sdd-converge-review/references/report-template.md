@@ -2,15 +2,6 @@
 
 Adapt this template to the repository. Preserve the decision, evidence labels, coverage status, return stage, and human-gate semantics; omit empty optional sections instead of filling them with boilerplate.
 
-Existing complete check observations supply their command, output, exit, counts
-and tested identities. Verification rows link to those observations and add this
-review's applicability judgment and limits. For a self-contained report or an
-incomplete/missing record, inline only retrievable, actually observed facts;
-mark missing fields UNKNOWN and the evidence gap explicitly. A later rerun has
-its own observation and does not reconstruct the missing original. Coverage rows
-own coverage status; derive the coverage summary from those current rows and
-calculate quantities only when needed, rather than maintaining a second table.
-
 ```markdown
 # Convergence Review
 
@@ -31,7 +22,7 @@ calculate quantities only when needed, rather than maintaining a second table.
 | Plan / ADR | <paths> | <current/conflicting/missing> |
 | Tasks | <path> | <reviewed scope> |
 | Implementation | <commit/diff/paths> | <working tree limitations> |
-| Verification | <actual observation/report links> | <fresh/historical/blocked; applicability> |
+| Verification | <commands/reports/date> | <fresh/historical/blocked> |
 
 ## Material Findings
 
@@ -52,17 +43,27 @@ calculate quantities only when needed, rather than maintaining a second table.
 | FR-01 <summary> | <file:line> | <test/report> | VERIFIED | — |
 | FR-02 <summary> | <file:line> | <test/report> | PARTIAL | <gap> / IMPLEMENT |
 
-Coverage summary: <conclusion and open gaps derived from these rows; requested counts use this same snapshot>.
+### Coverage Summary
+
+| Status | Count |
+|---|---:|
+| VERIFIED | 0 |
+| PARTIAL | 0 |
+| MISSING | 0 |
+| CONTRADICTED | 0 |
+| UNREQUESTED | 0 |
+| UNVERIFIABLE | 0 |
+| NOT_APPLICABLE | 0 |
 
 ## Verification Evidence
 
-| Check role | Actual observation / required inline evidence | Review assessment | Currency / limitation |
+| Check | Exact command or source | Result | Currency / limitation |
 |---|---|---|---|
-| Focused tests | <actual observation link, including failed attempts> | <PASS / FAIL / BLOCKED / HUNG / NOT RUN; coverage judgment> | <current applicability> |
-| Full suite | <actual observation link, including partial/timeout record; no invocation if NOT RUN> | <execution state and coverage judgment> | <details> |
-| Integration/E2E | <actual observation/report link> | <workflow judgment or gap> | <environment> |
-| Semantic eval | <dataset/rubric + actual result link> | <judgment or gap> | <sample and judge limits> |
-| Performance | <actual result link> | <claim supported / unsupported> | <workload boundary> |
+| Focused tests | `<command>` | PASS / FAIL / BLOCKED | <fresh, date> |
+| Full suite | `<command>` | PASS / FAIL / HUNG / NOT RUN | <details> |
+| Integration/E2E | <command/report> | <result> | <environment> |
+| Semantic eval | <dataset/rubric> | <result> | <sample and judge limits> |
+| Performance | <report> | <result> | <workload boundary> |
 
 ## Evidence Limits and Unknowns
 
@@ -94,7 +95,7 @@ Findings
    ASSESSMENT: ...
    Closure: ...
 
-Coverage: FR-01/02 VERIFIED; FR-03 PARTIAL; restart evidence UNVERIFIABLE.
-Verification: <actual focused-test link>; restart scenario not run.
+Coverage: 8 VERIFIED, 1 PARTIAL, 0 MISSING, 1 UNVERIFIABLE.
+Verification: focused tests pass; restart scenario not run.
 Next loop: add restart integration evidence, then re-review FR-03 only.
 ```

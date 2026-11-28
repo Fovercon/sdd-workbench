@@ -1,16 +1,5 @@
 # SDD Finish Readiness Report
 
-Use the project's existing report format. The baseline below owns this
-assessment's current identity; gate rows cite it and the actual observations,
-adding target-specific judgment, gaps and limits. Referenced observations retain
-their command, output, exit and counts. Keep required self-contained fields
-inline using retrievable, actually observed facts. With an incomplete or missing
-record, label unavailable fields UNKNOWN and the evidence gap; a later rerun is
-a new observation, not recovery of the original result.
-Future run instructions remain usable commands, distinct from historical results.
-This report assesses readiness; the authorized action workflow records actual
-delivery only after its checks. A reference does not renew evidence or approval.
-
 ## Header
 
 ```yaml
@@ -50,7 +39,7 @@ Evidence limitations: ...
 
 ## 3. Gate matrix
 
-| Gate | Applies to | State | Baseline / actual observation reference | Gap or risk | Owner | Closure evidence |
+| Gate | Applies to | State | Fact/evidence | Gap or risk | Owner | Closure evidence |
 |---|---|---|---|---|---|---|
 | SOURCE_IDENTITY | all | SATISFIED | ... | ... | ... | ... |
 | CHANGE_SCOPE | PR/MERGE | ... | ... | ... | ... | ... |
@@ -116,7 +105,7 @@ Install/start/health evidence: ...
 - Motivation and user/operator impact: ...
 - Scope/non-goals: ...
 - Requirement/change links: ...
-- Verification and convergence: <actual observation/report references; target applicability and limits>
+- Verification and convergence evidence: ...
 - Risks, known issues, compatibility, and manual steps: ...
 - Required screenshots/demonstration: ...
 - Reviewers/owners: ...
