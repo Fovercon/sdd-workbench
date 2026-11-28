@@ -1,5 +1,11 @@
 # Closeout references implementation and evaluation plan
 
+**Disposition: STOP — no fresh reproduction.** All five original complete
+FEATURE controls finished; the frozen navigation-only primary was zero in each.
+No runtime was edited. Candidate, recipient, guard and standard phases were not
+started. See [results](CLOSEOUT-REFERENCES-RESULTS.md). Broader duplication findings
+are exploratory evidence for a separately registered candidate, not an A win.
+
 > **For agentic workers:** Use `executing-plans` for the bounded method change;
 > independent workers prepare evaluations and review the frozen candidate.
 
@@ -67,13 +73,13 @@ verification-reuse prompts, entry compression, a readback CLI or hash rules.
 
 ## Task 1 — Observe and freeze the reproduction
 
-- [ ] Freeze the original two-slice FEATURE input, natural end-to-end request,
+- [x] Freeze the original two-slice FEATURE input, natural end-to-end request,
   permissions, scorer, five original control IDs and host before model calls.
   These complete producers also supply the natural closeout observations;
   do not add a separate five-pair closeout experiment.
-- [ ] Run five fresh baseline contexts before editing runtime methods. Inspect
+- [x] Run five fresh baseline contexts before editing runtime methods. Inspect
   actual writes and invocations, including claimed PASS before execution.
-- [ ] Confirm a real closeout failure or unnecessary work in the control group.
+- [x] Test for the preregistered unnecessary work in the control group: none found.
   If absent, stop this method candidate and report no fresh reproduction; do not
   tune prompts or add samples until it appears.
 
