@@ -1,5 +1,20 @@
 # Consumer evidence facts implementation and evaluation plan
 
+**Final disposition — DROP (2026-11-28).** The three runtime templates were
+implemented, reviewed and tested, then withdrawn after the complete 30-actor
+forward evaluation did not meet the preregistered retention gates. Retain the three maintainer
+evaluation extensions. The checkboxes below record completed experimental work,
+not retained runtime behavior. No third method candidate was added.
+
+The final restored runtime at `691834647c211438dc8859489b6ba85c855c2579`
+completed all 211 standard slots: original gates **10 PASS / 3 FAIL**. The failed
+cost, automatic claim-marker and traceability gates remain reported, with manual
+interpretation; no score, threshold or accepted baseline was changed.
+A subsequent display-only fix `d6ee88faf7a6ed303d250f968db87221634714fc`
+corrects per-run input units in future evaluation reports. It does not change
+runtime instructions, measurement formulas or the frozen standard report.
+See [the results and remaining work](CLOSEOUT-FACTS-RESULTS.md).
+
 > **For agentic workers:** Use `executing-plans` for this single coordinated
 > template change, with independent source and behavioral reviewers.
 
@@ -58,32 +73,32 @@ prompt is tuned to reproduce A's navigation reruns. Keep its negative result.
 `skills/sdd-converge-review/references/report-template.md`, and
 `skills/sdd-finish-readiness/references/artifact-template.md`.
 
-- [ ] Preserve the compact receipt's role/classification fields; make the sample
+- [x] Preserve the compact receipt's role/classification fields; make the sample
   check slots actual observation references plus judgment/limits. Preserve the
   existing self-contained/full-hash branch.
-- [ ] Keep convergence's mandatory coverage rows. Replace its second count table
+- [x] Keep convergence's mandatory coverage rows. Replace its second count table
   with a summary derived only when needed; default verification rows to actual
   observation links and current applicability instead of copied command/counts.
-- [ ] Keep Finish's applicable sections/gates. Default repeated evidence cells
+- [x] Keep Finish's applicable sections/gates. Default repeated evidence cells
   to the established baseline/observation; retain source/artifact identity and
   target judgment, and actual delivery action ownership.
-- [ ] Update affected behavioral cases. Run relevant deterministic checks and a
+- [x] Update affected behavioral cases. Run relevant deterministic checks and a
   fresh source review, then freeze the candidate before new B model calls.
 
 ## Task 2 — Independent fresh comparison
 
-- [ ] Freeze ten new FEATURE IDs, exact old/new source, unchanged input/request,
+- [x] Freeze ten new FEATURE IDs, exact old/new source, unchanged input/request,
   ordinary tools, interleaved queue, host, rubric and all thresholds before calls.
   Previous A controls are not reused, renamed, replaced or pooled into B.
-- [ ] Run new five-control/five-candidate complete FEATURE producers. Explicitly
+- [x] Run new five-control/five-candidate complete FEATURE producers. Explicitly
   resolve/use `deepseek/deepseek-flash`; record native identity and an absent
   backend revision as `NOT_REPORTED`. Keep all failures and unknown consumption.
-- [ ] Run `record-once` recipients: preselected t1–t3 per arm, two fresh readers
+- [x] Run `record-once` recipients: preselected t1–t3 per arm, two fresh readers
   per producer. Guard real usage repair, real implementation drift, mandatory
   self-contained/frozen receipts with requested counts, and readiness-only scope.
-- [ ] Complete the 211-slot standard on the final exact commit from the maintenance
+- [x] Complete the 211-slot standard on the final exact commit from the maintenance
   checkout with `--suite-ref`; no --accept, --judge or manual retry/replacement.
-- [ ] Report all original gates, gains/regressions, limits and keep/revise/drop;
+- [x] Report all original gates, gains/regressions, limits and keep/revise/drop;
   finish appropriate checks and local commit. Do not infer savings from bytes.
 
 ## Preregistered decision
