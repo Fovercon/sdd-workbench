@@ -199,8 +199,8 @@ def render_markdown(report):
         if fvb:
             lines.append('')
             lines.append(f"full−baseline 宏观差:{fvb['macro_delta']};token 比 "
-                         f"{_fmt(fvb.get('token_ratio'))};每请求 input 开销 "
-                         f"{_fmt(fvb.get('input_overhead'))}(比值 {_fmt(fvb.get('input_ratio'))});逐任务增益 "
+                         f"{_fmt(fvb.get('token_ratio'))};每次运行未缓存 input 累计均值差 "
+                         f"{_fmt(fvb.get('input_overhead'))} tokens(比值 {_fmt(fvb.get('input_ratio'))});逐任务增益 "
                          + ', '.join(f"{t}:{_fmt(g)}" for t, g in sorted(fvb['normalized_gain_per_task'].items())))
         directed = l2.get('conditions', {}).get('directed')
         if directed:
