@@ -15,6 +15,7 @@ existing project workflow with invocation-specific output and tested identities.
 
 - [Save the actual check](#save-the-actual-check)
 - [Use the generated reference](#use-the-generated-reference)
+- [Read a saved observation](#read-a-saved-observation)
 - [Verify the references actually saved](#verify-the-references-actually-saved)
 
 ## Save the actual check
@@ -80,6 +81,32 @@ limits and Markdown links to these observations. The authorized task status
 contains a Markdown link to that closure and any dependency it satisfies.
 One real invocation can support several check roles through the same link.
 Keep historical cards and their stable locations available after advancing to S02.
+
+## Read a saved observation
+
+To inspect one existing recorder observation, use its saved log and ID:
+
+```sh
+python3 /path/to/sdd-implement-slice/scripts/evidence.py show \
+  --root . --log trace.md --id s01-red-v1
+```
+
+This validates the heading and record digest, then returns the original argv,
+start/end, child exit, before/after source hashes and stream data. Each source's
+`current` value compares today's file with the recorded starting hash; it does
+not replace either historical hash. `source_changes` still means a change during
+the original invocation. Missing or currently unsafe sources do not erase history.
+
+Each stream defaults to its final4096 bytes. `total_bytes` and `omitted_bytes`
+describe what was saved and what this return omitted. Add `--full-output` when
+the complete original streams are needed; the response can be large. Stream
+`data` uses the byte-recovery encoding described above.
+
+`show` neither reruns the command nor writes a report. Exit0/`RECORDED` means a
+complete observation was read, including when its `command_exit` is nonzero. It
+does not prove a valid RED, a passed check, current applicability or authority.
+Missing, ambiguous, malformed and incomplete records exit2; an incomplete result
+has no known child exit. Use the project's own reader for other capture formats.
 
 ## Verify the references actually saved
 

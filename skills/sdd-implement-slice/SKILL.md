@@ -72,7 +72,8 @@ role. One invocation may satisfy several roles; a later run is new evidence
 even when its command is identical. Searches and routine file reads need no
 new check record. Preserve project-required inline fields, frozen records and
 write limits; use the established evidence workflow when capture is unavailable
-or its format is incompatible. Read-only `verify` checks the saved links.
+or its format is incompatible. Read-only `show` retrieves a saved check's original
+data; `verify` checks the saved links. See the same evidence reference for both.
 
 ## Workflow
 
