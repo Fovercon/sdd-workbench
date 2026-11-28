@@ -67,8 +67,10 @@ verification-reuse prompts, entry compression, a readback CLI or hash rules.
 
 ## Task 1 — Observe and freeze the reproduction
 
-- [ ] Freeze one consistent pre-closeout input, natural request, permissions,
-  scorer, five original control IDs and host observations before model calls.
+- [ ] Freeze the original two-slice FEATURE input, natural end-to-end request,
+  permissions, scorer, five original control IDs and host before model calls.
+  These complete producers also supply the natural closeout observations;
+  do not add a separate five-pair closeout experiment.
 - [ ] Run five fresh baseline contexts before editing runtime methods. Inspect
   actual writes and invocations, including claimed PASS before execution.
 - [ ] Confirm a real closeout failure or unnecessary work in the control group.
@@ -92,11 +94,13 @@ stage's original judgments. Add affected behavioral cases beside existing ones.
 
 ## Task 3 — Evaluate the frozen candidate and decide
 
-- [ ] Run five candidate natural closeout contexts on identical input/authority.
-  Compare against all original controls; preserve invalid and unknown-cost runs.
+- [ ] Run five candidate complete FEATURE contexts on identical input/authority.
+  Compare closeout work within these complete runs against all original controls;
+  preserve invalid and unknown-cost runs.
 - [ ] Cover actual usage repair, changed implementation, frozen/self-contained
   receipts and readiness-only authority with affected existing forward controls.
-  Apply `record-once` producer/recipient checks to the changed citation behavior.
+  Apply `record-once` producer/recipient checks to changed citations: preselect
+  producer t1–t3 in each arm, with two fresh read-only recipients each (12 total).
 - [ ] Compare whole-task native requests, input/cache/output/total, time, writes,
   reruns and evidence retrieval, alongside product correctness and permission
   failures. A smaller document or fewer test commands alone is not a saving.
