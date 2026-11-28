@@ -14,6 +14,12 @@ adds classification and limits. Project-required self-contained receipts keep
 their specified command/result/identity fields inline.
 When that format requires complete hashes, include the full values for every
 required source/test file, including unchanged files, from the actual record.
+Where project rules permit a reference for a field, the check slots carry the
+actual observation link and the slice's judgment; the observation owns its
+command, output, exit, quantities and tested identities. Keep any other required
+inline fields, whether or not the project also requires full hashes.
+Requested statistics identify their observation set, units and snapshot; test
+methods and subtest failure instances are different units.
 
 ```markdown
 ## receipt-s02-v1
@@ -21,8 +27,10 @@ required source/test file, including unchanged files, from the actual record.
 - Card / authority / contract: <exact record IDs, versions/hashes and exclusions>
 - Workspace baseline: <root, branch/head or file identity, relevant dirty state>
 - Actual surface / deviations: <changed files, card validation and impact>
-- Checks: <RED/baseline, GREEN, regression role -> Markdown link to the actual
-  invocation record; verdict, environment limits and skips>
+- Checks:
+  - RED/baseline: <actual observation link; failure classification or baseline>
+  - GREEN: <actual observation link; verdict and current applicability>
+  - Regression: <actual observation link; coverage judgment, limits and skips>
 - Findings / risks: <including wrong-failure attempts, classification and route>
 - Closure / next: <stop-condition evidence, task update, remaining action>
 ```
@@ -85,7 +93,7 @@ Unexpected generated/temporary state: ...
 
 ### RED or baseline check
 
-| Obligation | Command/observation | Expected | Actual | Validity conclusion |
+| Obligation | Actual observation / required inline evidence | Expected | Relevant observed behavior | Validity conclusion |
 |---|---|---|---|---|
 | VO-... | ... | expected assertion failure/current golden | ... | valid RED / wrong failure / baseline green |
 
@@ -93,7 +101,7 @@ Do not omit a passing-immediately or wrong-failure investigation.
 
 ## 5. Implementation cycles
 
-| Cycle | Behavior increment | Production change | Test/evidence change | GREEN result | Refactor |
+| Cycle | Behavior increment | Production change | Test/evidence change | GREEN observation / assessment | Refactor |
 |---|---|---|---|---|---|
 | 1 | ... | ... | ... | ... | ... |
 

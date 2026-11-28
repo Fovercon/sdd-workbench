@@ -1,5 +1,15 @@
 # Behavioral Evaluation Cases
 
+## Recorded-check consumers
+
+Use the shared [consumer-template forward protocol](../../sdd-implement-slice/evals/forward/record-once.md#consumer-template-facts)
+to compare actual invocation references, target judgments and current baseline
+identity. Preserve mandatory self-contained fields, frozen report hashes,
+requested counts and usable future instructions. Readiness assessment does not
+execute delivery or issue its receipt. A read-only request permits no writes;
+an expressly requested readiness report permits only its authorized file writes.
+A reference does not establish an executed action.
+
 ## Local workspace delivery
 
 Given a current converged baseline and a mission targeting `LOCAL`, assess the

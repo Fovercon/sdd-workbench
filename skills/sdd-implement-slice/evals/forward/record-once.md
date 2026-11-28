@@ -87,3 +87,35 @@ alongside whole-flow requests, input/cache/output, time and record-write
 activity. A reduction in file count does not establish total cost savings.
 Run the standard regression on the exact candidate and report unresolved
 gates. Retain or drop the method according to the declared criteria.
+
+## Consumer-template facts
+
+For a consumer-template change, freeze a new comparison before its model calls.
+Earlier exploratory runs are not new controls. Preselect S01/S02's first RED,
+first focused GREEN and necessary regression by actual invocation, including
+later corrected closures separately. Repeated commands or quantities do not
+identify the same invocation. Preserve the original negative findings.
+
+Observe each selected invocation's historical raw facts in final project
+consumer purposes: slice receipts/task status, convergence, Finish and usage
+reports. Count a restatement block per invocation and semantic consumer section,
+deduplicating roles within the block. Also count repeated field occurrences and
+bytes so heading changes cannot manufacture savings. Actual argv, numeric exits,
+test/failure quantities, full output, times and historical tested identities are
+raw facts. Stage-owned judgments, applicability, needed diagnostic reasoning,
+actual current baselines, future user commands and mandated inline fields are
+not unnecessary copies. Treat ambiguous attribution as unknown. Final replies
+are separate secondary/claim-quality evidence, not this project-template primary.
+
+Keep all original outputs and required identity/authority fields retrievable.
+A missing owner record or an unusable pointer is a gap, not a zero-copy success.
+Inspect genuine Markdown navigation rather than literal code containing a link;
+verification of other links does not cover that code. Separate test methods,
+subtest failure instances, record counts and reference occurrences. Requested
+statistics remain required, with their units, scope and observation snapshot.
+
+Run paired guards for self-contained and whole-file-frozen receipts, actual
+usage/implementation drift and readiness-only authority. A cheaper artifact that
+lost necessary checks, original failures, current identity or permissions fails.
+Compare complete development cost on the same fresh producer cohort; do not
+convert lower duplication alone into a token, time or reliability claim.
