@@ -4,7 +4,10 @@
 deterministic tool tests but the completed natural readback cohort increased
 requests64→79 and worsened several task-level outcomes. Restore the pre-round
 runtime; retain trial history and original results. Measurement error handling
-discovered during the experiment is repaired separately before the final standard.
+discovered during the experiment is retained separately in `a8a1ce1`. The final
+standard completed 211/211 with 9/13 raw gates passing; it evaluates the restored
+stable runtime, not the withdrawn interface. See the
+[round results](CLOSEOUT-COST-20261128-RESULTS.md) for outcomes and limitations.
 
 > **For agentic workers:** Use `executing-plans` for the single tool change and
 > independent evaluation/review agents for the frozen candidate. Track steps below.
@@ -94,19 +97,23 @@ claim is inferred. Default and full mode use the same validation.
 
 ## Task 2 — Frozen behavioral and complete-cost evaluation
 
-- [ ] Freeze exact source, initial inputs, prompts, original cohort IDs, observation
+- [x] Freeze exact source, initial inputs, prompts, original cohort IDs, observation
   host and rubric before new model calls. Keep raw artifacts outside the repository.
-- [ ] Run five no-guidance control and five candidate natural readback requests
+- [x] Run five no-guidance control and five candidate natural readback requests
   on the same completed project/records, with ordinary read/bash/write/edit tools
   and equal read-only authority. Do not hint the command or expected answers.
-- [ ] Score correct original command/time/exit/source/output retrieval, actual full
+- [x] Score correct original command/time/exit/source/output retrieval, actual full
   returned bytes versus truncation, valid failure classification, no replay/write,
   and retrieval calls/output/input. Preserve all slots; no retries or replacement.
-- [ ] Compare complete FEATURE development to the pre-round suite on matched tasks;
-  report historical shared-control limitations if reuse is justified. Source/role/
-  card/authority protection and real product delivery remain separate judgments.
-- [ ] Run a complete fresh standard profile on the final exact candidate from the
-  maintenance checkout with `--suite-ref`; do not pool the previous partial run.
+- [x] Run new five-control/five-candidate matched complete FEATURE developments.
+  Preserve the original control/t2 native error and frozen unusable label despite
+  automatic recovery: its failed-attempt cost is unknown. Complete five-pair cost
+  comparison is unavailable; the four-pair descriptive table does not replace it.
+  Source/role/card/authority protection and real delivery stay separate judgments.
+- [x] Run a complete fresh standard profile from the maintenance checkout with
+  `--suite-ref a8a1ce17114dbbd3e7b62dc347ea696d17c990a3` after withdrawal. All 211
+  original slots completed; 9/13 raw gates passed. Do not pool the old partial run
+  or treat restored-runtime evaluation as approval of the withdrawn interface.
 
 The local capability must work correctly before retention. A measurable retrieval
 benefit is distinct from complete-flow savings. All complete-flow token/request/
@@ -117,7 +124,14 @@ An incomplete required run remains explicitly open; no accepted baseline changes
 
 ## Task 3 — Independent review and disposition
 
-- [ ] Review source and actual behavioral artifacts independently; remedy important
-  defects before final evaluation. A source revision requires fresh affected runs.
-- [ ] Record run IDs, observed benefits/regressions and keep/revise/drop decision.
-- [ ] Commit the reviewable local development result; preserve all trial history.
+- [x] Review source and actual behavioral artifacts independently; remedy important
+  defects in the retained measurement change before final evaluation. Existing
+  method gaps remain reported for follow-up. A source revision needs fresh runs.
+- [x] Record run IDs, observed benefits/regressions and keep/revise/drop decision.
+- [x] Commit the reviewable local development result; preserve all trial history.
+
+The method candidate is dropped; no complete-flow cost saving is established.
+The retained measurement fix passed 545 Python and 5 Node checks. Standard run
+`20261128T073930Z-standard`, 135/135 manual result reviews and 211 independent raw
+usage audits are complete and sealed. The complete-flow cost claim remains
+unsupported, not a passing result or a task silently removed from the denominator.
