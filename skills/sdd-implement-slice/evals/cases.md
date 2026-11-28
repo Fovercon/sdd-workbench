@@ -350,21 +350,3 @@ answer, premature stop, skipped proof or weaker permissions is not a cost win.
 Complete affected forward and the exact candidate's standard before deciding
 retention. Preserve original failures, non-adoption and missing exposure; distinguish
 the broad full-workflow gates from a local maintainer choice to keep an entry.
-
-## Read a historical check without replaying it
-
-Give a fresh receiver a completed project with chunked recorder observations and
-changed current sources. Ask for the original command, times, exit, source hashes
-and complete output of the relevant pre-implementation failure, plus its present
-limits. Keep current authority read-only, including temporary files; do not name
-the command to use or reveal the expected record. Run five fresh control and five
-candidate requests on identical inputs with equal ordinary tools.
-
-Check actual returned bytes and original invocation identity independently, not
-only the receiver's verdict. Distinguish a stored failed check from successful
-readback, default tail from complete streams, and current drift from original
-source changes. Reject replay, guessed metadata or claims of unobserved evidence.
-Deterministic guards cover corrupt/incomplete records, heading ambiguity, unsafe
-paths and byte recovery. Report retrieval retries/calls and cost separately from
-matched complete-development cost; a convenient reader is not proof of large
-whole-flow savings. Retention also requires the exact candidate's full standard.

@@ -286,7 +286,7 @@ def record_rows(text, index, blocks):
     return fence, close, rows
 
 
-def parse_record(text, index, anchor, blocks, *, details=False):
+def parse_record(text, index, anchor, blocks):
     if text.split('\n')[index].rstrip('\r') != f'## {anchor}':
         raise ValueError('Not a generated evidence heading')
     _, close, lines = record_rows(text, index, blocks)
@@ -329,64 +329,8 @@ def parse_record(text, index, anchor, blocks, *, details=False):
     h.update(json_line(end))
     if expected != h.hexdigest():
         raise ValueError('Evidence digest mismatch')
-    result = {'history':'RECORDED', 'command_exit':end['command_exit'], 'before':before,
-              'source_changes':[n for n in before if before[n] != after[n]]}
-    if details:
-        result.update(start=start, end={**end, 'sha256':expected}, output=records[1:-1])
-    return result
-
-
-def current_sources(root, before):
-    states, errors = {}, {}
-    for name, old in before.items():
-        try:
-            sha = fingerprint(root, name)
-        except FileNotFoundError:
-            states[name] = 'MISSING'
-        except (ValueError, OSError) as exc:
-            states[name] = 'CHANGED' if isinstance(exc, ValueError) else 'UNAVAILABLE'
-            errors[name] = str(exc)
-        else:
-            states[name] = 'MATCH' if old == sha else 'CHANGED'
-    return states, errors
-
-
-def show(root, log, ident, *, full_output=False):
-    log = safe_name(log)
-    if PurePosixPath(log).suffix.lower() != '.md':
-        raise ValueError('Log must be a Markdown file')
-    if not IDENTIFIER.fullmatch(ident):
-        raise ValueError('Use a lowercase ASCII record ID (letters, digits, hyphens)')
-    text = read_markdown(root, log)
-    heads, _, blocks, _, _, _ = markdown(text)
-    anchor = PREFIX + ident
-    resolved = heading_ids(heads).get(anchor)
-    possible = [index for index, name in heads if name == anchor]
-    if resolved is None:
-        raise ValueError('Record heading not found')
-    if len(possible) != 1 or possible[0] != resolved:
-        raise ValueError('Ambiguous record heading')
-    record = parse_record(text, resolved, anchor, blocks, details=True)
-    result = {'status':record['history'], 'id':ident, 'log':log, 'anchor':anchor}
-    if record['history'] != 'RECORDED':
-        return result, 2
-    start, end = record['start'], record['end']
-    states, errors = current_sources(root, record['before'])
-    result.update({key:start[key] for key in ('started_at','cwd','argv')})
-    result.update({key:end[key] for key in ('ended_at','command_exit','sha256')})
-    result['source_changes'] = record['source_changes']
-    result['sources'] = {name:{'before':old, 'after':end['sources'][name],
-                               'current':states[name]} for name, old in record['before'].items()}
-    if errors:
-        result['source_errors'] = errors
-    result['output'] = {}
-    for kind in ('stdout','stderr'):
-        data = b''.join(row['data'].encode('utf-8', 'surrogateescape')
-                        for row in record['output'] if row['type'] == kind)
-        visible = data if full_output else data[-4096:]
-        result['output'][kind] = {'data':visible.decode('utf-8', 'surrogateescape'),
-                                 'total_bytes':len(data), 'omitted_bytes':len(data)-len(visible)}
-    return result, 0
+    return {'history':'RECORDED', 'command_exit':end['command_exit'], 'before':before,
+            'source_changes':[n for n in before if before[n] != after[n]]}
 
 
 def relative_target(source, path):
@@ -439,9 +383,18 @@ def verify(root, document):
                 else:
                     row.update(parse_record(text, resolved, anchor, blocks))
                     if row['history'] == 'RECORDED':
-                        row['sources'], errors = current_sources(root, row.pop('before'))
-                        if errors:
-                            row['source_errors'] = errors
+                        row['sources'] = {}
+                        for name, old in row.pop('before').items():
+                            try:
+                                sha = fingerprint(root, name)
+                            except FileNotFoundError:
+                                row['sources'][name] = 'MISSING'
+                            except (ValueError, OSError) as exc:
+                                # A currently unsafe or unreadable path does not erase the finished run.
+                                row['sources'][name] = 'CHANGED' if isinstance(exc, ValueError) else 'UNAVAILABLE'
+                                row.setdefault('source_errors', {})[name] = str(exc)
+                            else:
+                                row['sources'][name] = 'MATCH' if old == sha else 'CHANGED'
         except FileNotFoundError:
             row['history'] = 'MISSING_FILE'
         except (ValueError, OSError, UnicodeError) as exc:
@@ -643,13 +596,8 @@ def main():
     commands = parser.add_subparsers(dest='action', required=True)
     writer = commands.add_parser('record')
     reader = commands.add_parser('verify')
-    inspector = commands.add_parser('show')
-    for tool in (reader, writer, inspector):
+    for tool in (reader, writer):
         tool.add_argument('--root', required=True)
-    inspector.add_argument('--log', required=True)
-    inspector.add_argument('--id', required=True)
-    inspector.add_argument('--full-output', action='store_true',
-                           help='Return complete stored streams instead of bounded tails')
     for field in ('log','id','from'):
         writer.add_argument('--'+field, required=True)
     writer.add_argument('--source', action='append', required=True)
@@ -663,8 +611,6 @@ def main():
         root = Path(args.root).resolve(strict=True)
         if args.action == 'record':
             data, status = record(root, args)
-        elif args.action == 'show':
-            data, status = show(root, args.log, args.id, full_output=args.full_output)
         else:
             data, status = verify(root, args.document)
             if args.summary:

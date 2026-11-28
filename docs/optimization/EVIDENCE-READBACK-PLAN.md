@@ -1,5 +1,11 @@
 # Evidence readback implementation plan
 
+**Disposition:** DROP as an optimization. Frozen trial `1ea5589` passed its
+deterministic tool tests but the completed natural readback cohort increased
+requests64→79 and worsened several task-level outcomes. Restore the pre-round
+runtime; retain trial history and original results. Measurement error handling
+discovered during the experiment is repaired separately before the final standard.
+
 > **For agentic workers:** Use `executing-plans` for the single tool change and
 > independent evaluation/review agents for the frozen candidate. Track steps below.
 
