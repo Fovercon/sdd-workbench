@@ -41,7 +41,8 @@ python3 -B -m unittest discover -s evals/regression -p "test_*.py"            # 
   **directed**(同 full 的 skill 集,prompt 强制先读 router SKILL.md 并走 SDD 流程;
   强制措辞是标定结果:软引导实测与 organic 等价)。organic 回答"套件会不会被自然
   采用"(实测 deepseek-flash 下为 0),directed 回答"被实际使用时带来什么与多大开销";
-  另报告 skill 目录常驻 input 开销(full−baseline 每请求 input 差)。判定:隐藏测试
+  另报告 full/baseline 每次运行已报告的未缓存 input 累计均值差;它不是每请求峰值,
+  也不能直接归因为 skill 目录常驻。判定:隐藏测试
   partial credit(code)/ criteria 加权分(process)、pass^k / pass@k、normalized gain、
   按条件 token/时长、skill 调用率。
 - **L3 过程质量**(离线,吃 L2 产物,零模型调用):规格 FR/AC 追溯覆盖率、歧义词扫描、
@@ -115,3 +116,19 @@ python3 -B evals/regression/rejudge.py ~/.sdd-regression/runs/原运行ID
 
 这些是评测器/未来语料合同修正,没有调用新模型或覆写旧报告、索引、accepted。
 旧标准运行的正式门值原样保留。新旧同一日志的用量差属于统计修正,不是模型降本。
+
+## 2026-11-28 原生错误与未知费用
+
+- Pi 原生 `error` / `aborted` 保留错误、客户端自动重试及最终恢复状态。CLI 退出0
+  不代表模型正常完成;终止错误不能借用先前的非空文本算有效答复。
+- 原生错误的全零 usage 可能是 SDK 占位,不能当免费请求。即便错误前已有非零用量
+  或 response identity,仍不能证明费用完整;保留已报告小计,`complete=false`,完整
+  成本与比率为 `null`。正常完成的真实零用量与错误占位分开处理。
+- 自动重试后最终正常答复可做质量评价,但恢复不会补齐失败调用的未知消耗。
+  只数原生事件中的已报告用量,不推算隐藏 API 尝试或账单费用。
+- 原槽与原始分保留。L1/L3 有无效试次时,依赖完整样本的正式门值缺失,有效子集
+  只作诊断;L2 无效完成不计成功,真实产品分和可见/隐藏差距仍保留,避免制造新的
+  声明矛盾。可选裁判只使用原始事件中解析出的最终答复,旧缓存不能覆盖它。
+
+这些是新运行的测量口径修复。没有修改旧评分、语料、13项阈值或 accepted 基线,
+也不表示 skills 的模型行为或全流程成本已经改善。

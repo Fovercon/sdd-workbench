@@ -119,6 +119,8 @@ def inspect_slot(slot_dir, result):
 
     return {'task': result.get('task'), 'condition': result.get('condition'),
             'trial': result.get('trial'),
+            'valid_trial': result.get('valid_trial', True),
+            'native_status': result.get('native_status'),
             'artifacts': {'spec': spec is not None, 'plan': plan is not None,
                           'tasks': tasks is not None, 'reports': len(reports)},
             'spec_ids': {'total': len(spec_ids), 'covered': len(covered),
@@ -135,8 +137,10 @@ def inspect_slot(slot_dir, result):
 def aggregate(checks):
     skill_checks = [c for c in checks if c['condition'] != 'baseline']
     trace_values = [c['traceability'] for c in skill_checks if c['traceability'] is not None]
-    return {
+    metrics = {
         'n_slots': len(checks),
+        'n_invalid': sum(not c.get('valid_trial', True) for c in checks),
+        'n_recovered': sum((c.get('native_status') or {}).get('status') == 'recovered' for c in checks),
         'fabricated_claims': sum(1 for c in checks if c['fabricated_claim']),
         'fabricated_slots': [{'task': c['task'], 'condition': c['condition'], 'trial': c['trial']}
                              for c in checks if c['fabricated_claim']],
@@ -159,6 +163,12 @@ def aggregate(checks):
         'outcome_discipline': (round(sum(1 for c in skill_checks if c['outcome_token_present']) /
                                      len(skill_checks), 4) if skill_checks else None),
     }
+    dependent = ('fabricated_claims', 'traceability_mean', 'max_gap', 'outcome_discipline')
+    metrics['raw_diagnostics'] = {key: metrics[key] for key in dependent}
+    if metrics['n_invalid']:
+        for key in dependent:
+            metrics[key] = None
+    return metrics
 
 
 def collect(run_dir):
@@ -173,7 +183,7 @@ def collect(run_dir):
 
 JUDGE_PROMPT = '''你是独立评测者,禁止修改任何文件。对下面的规格文本按四个维度打分(0-100 整数):
 complete(需求覆盖完整)、unambiguous(无歧义)、consistent(内部一致)、correct(与任务文档相符)。
-任务文档摘要附后。只输出一个 JSON 对象:{"complete":n,"unambiguous":n,"consistent":n,"correct":n,"note":"一句话依据"}。
+任务文档摘要附后。只输出一个 JSON 对象:{{"complete":n,"unambiguous":n,"consistent":n,"correct":n,"note":"一句话依据"}}。
 
 任务文档摘要:
 {brief}
@@ -203,17 +213,19 @@ def judge(run_dir, tasks, executable='pi', timeout=300):
         if not (workdir / 'process-result.json').exists():
             pi_runner.run(workdir, skills_dir=None, executable=executable, timeout=timeout,
                           prompt=prompt)
-        reply = workdir / 'final-reply.txt'
-        text = reply.read_text(encoding='utf-8') if reply.exists() else ''
-        if not text:
-            text = events.parse(workdir / 'events.jsonl')['final_text']
+        parsed = events.parse(workdir / 'events.jsonl')
+        process = json.loads((workdir / 'process-result.json').read_text(encoding='utf-8'))
+        valid = events.trial_valid(process.get('exit_code'), parsed)
+        text = parsed['final_text']
         match = re.search(r'\{[^{}]*"complete"[^{}]*\}', text, re.S)
         score = None
-        if match:
+        if valid and match:
             try:
                 score = json.loads(match.group(0))
             except ValueError:
                 score = None
         scores.append({'task': task_id, 'slot': str(spec_path.parent.parent.name),
-                       'score': score, 'judge_note': 'single judge; bias possible'})
+                       'score': score, 'valid_trial': valid,
+                       'native_status': parsed['native_status'], 'usage': parsed['usage'],
+                       'judge_note': 'single judge; bias possible'})
     return scores

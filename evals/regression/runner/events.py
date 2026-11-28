@@ -19,7 +19,8 @@ _KNOWN_TYPES = ('session', 'agent_start', 'agent_end', 'agent_settled', 'aborted
                 'message_start', 'message_update', 'message_end',
                 'tool_call', 'toolCall', 'tool_call_end', 'toolResult',
                 'tool_execution_start', 'tool_execution_update', 'tool_execution_end',
-                'message', 'assistant', 'user', 'system', 'error', 'result')
+                'message', 'assistant', 'user', 'system', 'error', 'result',
+                'auto_retry_start', 'auto_retry_end', 'entry_appended')
 _READ_TOOLS = re.compile(r'read|open|cat|view|edit|write', re.I)
 _BASH_SKILL_RE = re.compile(r'(?:\.\./|/|\b)runtime(?:-full)?/([A-Za-z0-9][A-Za-z0-9_-]*)/')
 
@@ -52,9 +53,29 @@ def _event_usage(event):
     if isinstance(message, dict):
         if message.get('role') not in (None, 'assistant'):
             return None
+        if _unknown_error_usage(message) and not _reported_tokens(message.get('usage')):
+            return None
         if isinstance(message.get('usage'), dict):
             return message['usage']
     return event.get('usage')
+
+
+def _unknown_error_usage(message):
+    # Even nonzero error usage can be partial; retain it without claiming a complete cost.
+    return message.get('stopReason') in ('error', 'aborted')
+
+
+def _reported_tokens(usage):
+    keys = _INPUT_KEYS + _CACHE_READ_KEYS + _CACHE_WRITE_KEYS + _OUTPUT_KEYS
+    return isinstance(usage, dict) and any(
+        isinstance(usage.get(k), (int, float)) and not isinstance(usage.get(k), bool)
+        and usage[k] > 0 for k in keys)
+
+
+def trial_valid(exit_code, parsed):
+    return (exit_code == 0 and bool(parsed['final_text'].strip())
+            and parsed['parse_errors'] == 0
+            and parsed.get('native_status', {}).get('status') != 'error')
 
 
 def _add_usage(one, usage):
@@ -110,7 +131,7 @@ def parse(path):
     path = Path(path)
     lines = path.read_text(encoding='utf-8', errors='replace').splitlines() if path.exists() else []
     usage = {'input': 0, 'cache_read': 0, 'cache_write': 0, 'output': 0,
-             'input_peak': 0, 'usage_events': 0}
+             'input_peak': 0, 'usage_events': 0, 'unknown_error_attempts': 0}
     assistant_texts, calls, skill_events, tool_calls = [], [], [], []
     tool_results = {}
     parse_errors = 0
@@ -118,7 +139,28 @@ def parse(path):
     turn_usage_events, missing_message_usage = 0, 0
     unclassified_usage_events = 0
     result_fallbacks = []
-    for line in lines:
+    native = {'status': 'legacy', 'last_stop_reason': None, 'errors': [], 'retry_events': []}
+    turn_message_events = 0
+
+    def observe_message(message, line_no):
+        nonlocal unclassified_usage_events
+        if not isinstance(message, dict) or message.get('role') != 'assistant':
+            return
+        reason = message.get('stopReason')
+        if reason:
+            native['last_stop_reason'] = reason
+            if reason in ('error', 'aborted'):
+                native['errors'].append({'event_line': line_no, 'stop_reason': reason,
+                                         'message': message.get('errorMessage')})
+                native['status'] = 'error'
+            elif reason == 'stop':
+                native['status'] = 'recovered' if native['errors'] else 'completed'
+        if _unknown_error_usage(message):
+            usage['unknown_error_attempts'] += 1
+            if _reported_tokens(message.get('usage')):
+                unclassified_usage_events += 1
+
+    for line_no, line in enumerate(lines, 1):
         line = line.strip()
         if not line:
             continue
@@ -132,7 +174,22 @@ def parse(path):
         if etype == 'turn_start':
             unclassified_usage_events += missing_message_usage
             turn_usage_events, missing_message_usage = 0, 0
+            turn_message_events = 0
+        if etype in ('auto_retry_start', 'auto_retry_end'):
+            native['retry_events'].append({'event_line': line_no, 'type': etype,
+                                           **{k: event[k] for k in ('attempt', 'maxAttempts', 'success')
+                                              if k in event}})
+        if etype in ('error', 'aborted'):
+            native['status'] = 'error'
+            native['last_stop_reason'] = etype
+            native['errors'].append({'event_line': line_no, 'stop_reason': etype,
+                                     'message': event.get('message')})
+            usage['unknown_error_attempts'] += 1
+            unclassified_usage_events += 1
         if etype == 'message_end':
+            if isinstance(event.get('message'), dict) and event['message'].get('role') == 'assistant':
+                turn_message_events += 1
+                observe_message(event['message'], line_no)
             counted = _handle_message_end(event, usage, assistant_texts, calls)
             if counted is True:
                 turn_usage_events += 1
@@ -157,13 +214,17 @@ def parse(path):
             # Pi 1.3 repeats the same assistant message at turn_end. Use its
             # usage only for a legacy turn without a counted message_end.
             if etype == 'turn_end':
+                if not turn_message_events:
+                    observe_message(event.get('message'), line_no)
                 one = _event_usage(event)
                 if not turn_usage_events and _add_usage(one, usage):
                     missing_message_usage = max(0, missing_message_usage - 1)
-                elif not turn_usage_events and any('usage' in node for node in _walk(event)):
+                elif (not turn_usage_events and not missing_message_usage
+                      and any('usage' in node for node in _walk(event))):
                     unclassified_usage_events += 1
                 unclassified_usage_events += missing_message_usage
                 turn_usage_events, missing_message_usage = 0, 0
+                turn_message_events = 0
             elif etype == 'result':
                 result_fallbacks.append(_event_usage(event))
             elif etype not in _KNOWN_TYPES and any('usage' in node for node in _walk(event)):
@@ -188,7 +249,8 @@ def parse(path):
         if len(result_fallbacks) != 1 or not _add_usage(result_fallbacks[0], usage):
             unclassified_usage_events += len(result_fallbacks)
     usage['unclassified_usage_events'] = unclassified_usage_events
-    usage['complete'] = bool(usage['usage_events']) and not unclassified_usage_events
+    usage['complete'] = (bool(usage['usage_events']) and not unclassified_usage_events
+                         and not usage['unknown_error_attempts'])
     seen, reads = set(), []
     for tool, target in calls:
         key = (tool, target)
@@ -196,7 +258,7 @@ def parse(path):
             continue
         seen.add(key)
         reads.append({'tool': tool, 'path': target})
-    return {'usage': usage, 'reads': reads, 'skill_events': skill_events,
+    return {'usage': usage, 'native_status': native, 'reads': reads, 'skill_events': skill_events,
             'tool_calls': tool_calls, 'tool_results': tool_results,
             'final_text': assistant_texts[-1] if assistant_texts else '',
             'all_assistant_text': '\n'.join(assistant_texts),

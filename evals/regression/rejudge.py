@@ -48,6 +48,7 @@ def rejudge(source, output):
         result = {'case': case['id'], 'category': case['category'],
                   **l1_trigger.score(case, fired, parsed['final_text']),
                   'valid_trial': l1_trigger.trial_valid(old_result.get('exit_code'), parsed),
+                  'native_status': parsed['native_status'], 'usage': parsed['usage'],
                   'parse_errors': parsed['parse_errors'], 'unknown_types': parsed['unknown_types'],
                   'unclassified_shell_calls': len(parsed.get('unclassified_reads', []))}
         results.append(result)

@@ -131,6 +131,7 @@ def measure(host,path,reference_text=None,reference_tools=()):
     reference = ReferenceTiming(reference_text, reference_tools) if reference_text is not None else None
     counts=Counter();tools=Counter();sizes=Counter();calls={};seen_reads=Counter();models=set();largest=[]
     usage_count=missing_input=missing_usage=repeated=malformed=nontext=0;inputs=[];outputs=[];cache=[];native_totals=Counter();digest=hashlib.sha256();valid_utf8=True
+    native_errors=[];retry_events=[];unknown_error_attempts=0;native_status='legacy'
     first_list_ends = {}
     observed_bash_ids = set()
     verbose_lists = {'complete_lists': 0, 'list_utf8_bytes': 0, 'repeated_lists': 0,
@@ -149,7 +150,23 @@ def measure(host,path,reference_text=None,reference_tools=()):
                 reference.observe(e, line_no)
             if host=='pi'and kind=='message_end'and e.get('message',{}).get('role')=='assistant':
                 message=e['message'];u=message.get('usage');models.add((message.get('provider'),message.get('model')))
+                reason=message.get('stopReason')
+                if reason in ('error','aborted'):
+                    native_errors.append({'event_line':line_no,'stop_reason':reason,'message':message.get('errorMessage')})
+                    native_status='error'
+                    # SDK error placeholders do not report the provider's usage.
+                    reported=isinstance(u,dict)and any(type(u.get(k))is int and u[k]>0
+                            for k in ('input','cacheRead','cacheWrite','output'))
+                    unknown_error_attempts+=1
+                    if not reported:u=None
+                elif reason=='stop':native_status='recovered'if native_errors else'completed'
             elif host=='codex'and kind=='turn.completed':u=e.get('usage')
+            if host=='pi'and kind in ('auto_retry_start','auto_retry_end'):
+                retry_events.append({'event_line':line_no,'type':kind,
+                                     **{k:e[k]for k in ('attempt','maxAttempts','success')if k in e}})
+            if host=='pi'and kind in ('error','aborted'):
+                native_status='error';unknown_error_attempts+=1;missing_usage+=1
+                native_errors.append({'event_line':line_no,'stop_reason':kind,'message':e.get('message')})
             if (host=='pi'and kind=='message_end'and e.get('message',{}).get('role')=='assistant')or(host=='codex'and kind=='turn.completed'):
                 if not isinstance(u,dict):missing_usage+=1
                 else:
@@ -190,7 +207,10 @@ def measure(host,path,reference_text=None,reference_tools=()):
     return {**({'pi_reference_text': reference.report} if reference is not None else {}),
             'host':host,'analyzer_sha256':hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),'events_sha256':digest.hexdigest(),'raw_stream_valid_utf8':valid_utf8,'malformed_lines':malformed,
             'native_completion_event_observed':complete,'completed_usage_events':usage_count,'completed_without_usage':missing_usage,
-            'usage_events_with_input':len(inputs),'usage_events_missing_input_fields':missing_input,'complete_input_usage':missing_usage==0 and missing_input==0 and usage_count>0,
+            'native_trial_status':native_status if host=='pi'else None,
+            'native_errors':native_errors,'native_retry_events':retry_events,
+            'unknown_error_attempts':unknown_error_attempts,
+            'usage_events_with_input':len(inputs),'usage_events_missing_input_fields':missing_input,'complete_input_usage':missing_usage==0 and missing_input==0 and unknown_error_attempts==0 and usage_count>0,
             'input_usage_granularity':'assistant-message'if host=='pi'else'turn-aggregate',
             'reported_input_sum':sum(inputs)if inputs else None,'reported_input_event_peak':max(inputs)if inputs else None,
             'reported_request_input_peak':max(inputs)if inputs and host=='pi'else None,

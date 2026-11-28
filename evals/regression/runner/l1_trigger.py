@@ -102,6 +102,7 @@ def adjudicate(case, dest, runtime_dir):
     verdict = score(case, fired, parsed['final_text'])
     result = {'case': case['id'], 'category': case['category'], **verdict,
               'valid_trial': trial_valid(process.get('exit_code'), parsed),
+              'native_status': parsed['native_status'],
               'usage': parsed['usage'], 'exit_code': process.get('exit_code'),
               'seconds': process.get('seconds'),
               'parse_errors': parsed['parse_errors'],
@@ -114,7 +115,7 @@ def adjudicate(case, dest, runtime_dir):
 
 
 def trial_valid(exit_code, parsed):
-    return exit_code == 0 and bool(parsed['final_text'].strip()) and parsed['parse_errors'] == 0
+    return events.trial_valid(exit_code, parsed)
 
 
 def score(case, fired, final_text):
@@ -193,11 +194,17 @@ def aggregate(results):
     negative_precision = (round((negatives['n'] - negatives['false_positives']) / negatives['n'], 4)
                           if negatives['n'] else None)
     enum_discipline = round(enum['ok'] / enum['evaluated'], 4) if enum['evaluated'] else None
+    n_invalid = sum(not r.get('valid_trial', True) for r in results)
+    router_recall = (per_skill.get('sdd-workflow-router', {}).get('recall')
+                     if per_skill.get('sdd-workflow-router') else None)
     return {'n_cases': len(results), 'n_correct': correct_n, 'n_strict_correct': strict_n,
-            'n_invalid': sum(not r.get('valid_trial', True) for r in results),
+            'n_invalid': n_invalid,
+            'n_recovered': sum(r.get('native_status', {}).get('status') == 'recovered' for r in results),
             'per_skill': per_skill, 'confusion_pairs': confusion,
             'negatives': negatives, 'enum': enum,
-            'negative_precision': negative_precision,
-            'enum_discipline': enum_discipline,
-            'router_recall': (per_skill.get('sdd-workflow-router', {}).get('recall')
-                              if per_skill.get('sdd-workflow-router') else None)}
+            'valid_subset_diagnostics': {'negative_precision': negative_precision,
+                                         'enum_discipline': enum_discipline,
+                                         'router_recall': router_recall},
+            'negative_precision': negative_precision if not n_invalid else None,
+            'enum_discipline': enum_discipline if not n_invalid else None,
+            'router_recall': router_recall if not n_invalid else None}

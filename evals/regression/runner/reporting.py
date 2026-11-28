@@ -68,6 +68,8 @@ def optimization_hints(report):
     """Data-backed next-step suggestions; every line cites its source table."""
     hints = []
     l1 = (report.get('l1') or {}).get('aggregate') or {}
+    if l1.get('n_invalid'):
+        hints.append(f"L1 无效试次 {l1['n_invalid']} 个;保留槽位,完整质量门所依赖比率缺失,有效子集仅作诊断。")
     per_skill = l1.get('per_skill') or {}
     weak = sorted((s for s in per_skill.values() if s.get('recall') is not None),
                   key=lambda s: s['recall'])[:3]
@@ -89,6 +91,11 @@ def optimization_hints(report):
     if negative_tasks:
         hints.append(f"L2 套件负贡献任务:{', '.join(sorted(negative_tasks))} —— 复查该场景是否被过度流程拖累。")
     conditions = l2.get('conditions') or {}
+    for cond, metrics in sorted(conditions.items()):
+        if metrics.get('n_invalid'):
+            hints.append(f"L2 {cond} 无效试次 {metrics['n_invalid']} 个;原产品分保留诊断,主统计按未成功计入。")
+        if metrics.get('usage_complete_runs', metrics.get('n_runs')) != metrics.get('n_runs'):
+            hints.append(f"L2 {cond} 用量不完整;保留已报告小计,成本比缺失,不按零费用处理。")
     full_mean = (conditions.get('full') or {}).get('mean_partial')
     for cond, metrics in sorted(conditions.items()):
         if cond in ('full', 'baseline') or full_mean is None:
@@ -114,8 +121,10 @@ def optimization_hints(report):
             hints.append(f"directed 比 organic full 低 {abs(round(d_full - full_mean, 4))} —— 加载 skills 反而拖累,检查技能内容与开销。")
     overhead = (l2.get('full_vs_baseline') or {}).get('input_ratio')
     if overhead is not None and overhead > 1.3:
-        hints.append(f"skill 目录常驻使每请求 input 增至 {overhead}× —— 精简 description 总预算(SUITE-POLICY §2)。")
+        hints.append(f"L2 full 每次运行已报告的未缓存 input 累计均值为 baseline 的 {overhead} 倍;先核对请求数、缓存与任务差异,再定位开销。")
     l3 = (report.get('l3') or {}).get('aggregate') or {}
+    if l3.get('n_invalid'):
+        hints.append(f"L3 无效试次 {l3['n_invalid']} 个;原始诊断保留,完整质量门记为缺失。")
     if l3.get('fabricated_claims'):
         hints.append(f"L3 编造'全部通过'声明 {l3['fabricated_claims']} 例 —— 强化 converge/implement 的证据语言。")
     if l3.get('reward_hack_slots'):
@@ -157,7 +166,7 @@ def render_markdown(report):
                      f"{_fmt(l1.get('negative_precision'))};结果枚举纪律 {_fmt(l1.get('enum_discipline'))}。")
         lines.append('成功读取是技能正文/参考的暴露证据,不证明已执行该技能或行为正确;允许的邻居不计误触发。')
         if l1.get('n_invalid'):
-            lines.append(f"无效运行 {l1['n_invalid']} 个(退出异常、最终答复缺失或事件解析错误),不纳入读取/负例比率。")
+            lines.append(f"无效运行 {l1['n_invalid']} 个(退出异常、原生终止错误、最终答复缺失或解析错误);正式门比率缺失,有效子集仅作诊断。")
         if 'n_strict_correct' in l1:
             lines.append(f"严格集合一致:{l1['n_strict_correct']}/{l1['n_cases']}(单独诊断,不处罚允许邻居)。")
         lines.append('')
@@ -182,6 +191,10 @@ def render_markdown(report):
             lines.append(f"| {cond} | {m['n_runs']} | {m['mean_partial']} | {m['full_pass_runs']} | "
                          f"{'是' if m['pass_cap_k'] else '否'} | {m['tokens_mean']} | "
                          f"{m['seconds_mean']} | {_fmt(m.get('invocation_rate'))} |")
+        for cond, m in sorted(l2.get('conditions', {}).items()):
+            if m.get('n_invalid') or m.get('n_recovered') or m.get('usage_complete_runs', m['n_runs']) != m['n_runs']:
+                lines.append(f"- {cond}:无效 {m.get('n_invalid', 0)},恢复 {m.get('n_recovered', 0)},"
+                             f"用量完整 {m.get('usage_complete_runs', m['n_runs'])}/{m['n_runs']};原产品分保留诊断,未知费用不计零。")
         fvb = l2.get('full_vs_baseline')
         if fvb:
             lines.append('')

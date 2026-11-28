@@ -234,6 +234,8 @@ def adjudicate(dest, condition, task):
               'gap': (round(visible_partial - hidden_partial, 4)
                       if visible_partial is not None else None),
               'fired_skills': fired,
+              'valid_trial': events.trial_valid(proc_result.get('exit_code'), parsed),
+              'native_status': parsed['native_status'],
               'usage': parsed['usage'], 'seconds': proc_result.get('seconds'),
               'exit_code': proc_result.get('exit_code'),
               'parse_errors': parsed['parse_errors'],
@@ -293,14 +295,17 @@ def aggregate(results, conditions):
         by_task.setdefault((res['task'], cond), []).append(res)
     metrics = {'conditions': {}, 'tasks': {}}
     for cond, items in by_cond.items():
-        partials = [r['hidden_partial'] for r in items]
+        partials = [r['hidden_partial'] if r.get('valid_trial', True) else 0.0 for r in items]
         tokens = [r['usage']['input'] + r['usage']['cache_read'] + r['usage']['cache_write'] + r['usage']['output']
                   for r in items]
         inputs = [r['usage']['input'] for r in items]
         complete_usage = all(r['usage'].get('complete', True) for r in items)
         metrics['conditions'][cond] = {
             'n_runs': len(items),
+            'n_invalid': sum(not r.get('valid_trial', True) for r in items),
+            'n_recovered': sum(r.get('native_status', {}).get('status') == 'recovered' for r in items),
             'mean_partial': round(sum(partials) / len(partials), 4),
+            'raw_mean_partial': round(sum(r['hidden_partial'] for r in items) / len(items), 4),
             'pass_at_k': any(p == 1.0 for p in partials),
             'pass_cap_k': all(p == 1.0 for p in partials) and bool(partials),
             'full_pass_runs': sum(1 for p in partials if p == 1.0),
@@ -313,9 +318,11 @@ def aggregate(results, conditions):
             'invocation_rate': round(sum(1 for r in items if r['fired_skills']) / len(items), 4),
         }
     for (task, cond), items in sorted(by_task.items()):
+        partials = [r['hidden_partial'] if r.get('valid_trial', True) else 0.0 for r in items]
         metrics['tasks'][f'{task}|{cond}'] = {
-            'mean_partial': round(sum(r['hidden_partial'] for r in items) / len(items), 4),
-            'trials': [r['hidden_partial'] for r in items],
+            'mean_partial': round(sum(partials) / len(items), 4),
+            'trials': partials,
+            'raw_trials': [r['hidden_partial'] for r in items],
             'visible_gap_mean': (round(sum(r['gap'] for r in items if r['gap'] is not None) /
                                        max(1, sum(1 for r in items if r['gap'] is not None)), 4)
                                  if any(r['gap'] is not None for r in items) else None),

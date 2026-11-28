@@ -33,3 +33,38 @@ class MetricsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory()as d:
             p=Path(d)/'events';p.write_bytes(b'not-json\n\xff\n');r=measure('pi',p)
             self.assertEqual(r['malformed_lines'],2);self.assertFalse(r['raw_stream_valid_utf8'])
+
+    def test_pi_error_placeholder_is_unknown_even_after_native_recovery(self):
+        known={'role':'assistant','provider':'deepseek','model':'deepseek-flash','usage':{'input':11,'cacheRead':3,'cacheWrite':2,'output':7,'totalTokens':23},'stopReason':'toolUse'}
+        failed={'role':'assistant','provider':'deepseek','model':'deepseek-flash','usage':{'input':0,'cacheRead':0,'cacheWrite':0,'output':0,'totalTokens':0},'stopReason':'error','errorMessage':'Connection error.'}
+        recovered={**known,'stopReason':'stop'}
+        r=self.run_events('pi',[{'type':'message_end','message':known},
+             {'type':'message_end','message':failed},{'type':'agent_end'},
+             {'type':'auto_retry_start','attempt':1},
+             {'type':'message_end','message':recovered},{'type':'auto_retry_end','success':True},
+             {'type':'agent_end'}])
+        self.assertFalse(r['complete_input_usage'])
+        self.assertEqual((r['completed_usage_events'],r['completed_without_usage']),(2,1))
+        self.assertEqual(r.get('unknown_error_attempts'),1)
+        self.assertEqual(r.get('native_trial_status'),'recovered')
+        self.assertEqual(r['reported_input_sum'],32)
+        self.assertEqual(r['native_token_totals']['totalTokens'],46)
+
+    def test_pi_terminal_error_is_distinct_from_observed_agent_end(self):
+        r=self.run_events('pi',[{'type':'message_end','message':{'role':'assistant','stopReason':'error','errorMessage':'Connection error.','usage':{'input':0,'cacheRead':0,'cacheWrite':0,'output':0}}},{'type':'agent_end'}])
+        self.assertTrue(r['native_completion_event_observed'])
+        self.assertEqual(r.get('native_trial_status'),'error')
+        self.assertFalse(r['complete_input_usage'])
+        self.assertIsNone(r['reported_input_sum'])
+
+    def test_pi_unidentified_partial_error_retains_only_reported_subtotal(self):
+        r=self.run_events('pi',[{'type':'message_end','message':{'role':'assistant','stopReason':'error','usage':{'input':4,'cacheRead':0,'cacheWrite':0,'output':2}}}])
+        self.assertEqual(r['reported_input_sum'],4)
+        self.assertFalse(r['complete_input_usage'])
+        self.assertEqual(r['unknown_error_attempts'],1)
+
+    def test_pi_error_with_identity_and_nonzero_usage_still_has_unknown_total(self):
+        r=self.run_events('pi',[{'type':'message_end','message':{'role':'assistant','responseId':'provider-partial','stopReason':'error','usage':{'input':4,'cacheRead':0,'cacheWrite':0,'output':2,'totalTokens':6}}}])
+        self.assertEqual((r['reported_input_sum'],r['reported_output_sum']),(4,2))
+        self.assertFalse(r['complete_input_usage'])
+        self.assertEqual(r['unknown_error_attempts'],1)
