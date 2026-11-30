@@ -7,6 +7,36 @@ import unittest
 
 
 class TestRejudge(unittest.TestCase):
+    def test_missing_planned_case_cannot_leave_a_passing_router_gate(self):
+        from rejudge import rejudge
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory); source = root / 'source'; trial = source / 'l1/case-a'
+            trial.mkdir(parents=True)
+            runtime = source / 'runtime-full/sdd-workflow-router'; runtime.mkdir(parents=True)
+            (runtime / 'SKILL.md').write_text('# router')
+            case = {'id': 'case-a', 'category': 'normal', 'prompt': 'inspect',
+                    'expect': {'trigger': ['sdd-workflow-router']}}
+            (source / 'manifest.json').write_text('{"run_id":"source"}')
+            (source / 'slots.json').write_text(json.dumps({'slots': [
+                {'kind': 'l1', 'case': case}, {'kind': 'l1', 'case': dict(case, id='case-b')}]}))
+            (trial / 'result.json').write_text(json.dumps({'case': 'case-a', 'correct': False, 'valid_trial': True,
+                'expected': ['sdd-workflow-router'], 'fired': [], 'misses': ['sdd-workflow-router'],
+                'enum_ok': None, 'negative_false_positive': None, 'exit_code': 0}))
+            (trial / 'invocation.json').write_text('{"argv":["saved-pi"]}')
+            (trial / 'process-result.json').write_text('{"exit_code":0}')
+            (trial / 'events.jsonl').write_text('\n'.join(json.dumps(e) for e in [
+                {'type': 'message_end', 'message': {'role': 'assistant', 'content': [
+                    {'type': 'toolCall', 'id': 'c', 'name': 'bash', 'arguments': {'command': f'cat {runtime}/SKILL.md'}}]}},
+                {'type': 'tool_execution_end', 'toolCallId': 'c', 'isError': False},
+                {'type': 'message_end', 'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': 'NEXT_STEP_READY'}]}}
+            ]))
+            report = rejudge(source, root / 'derived')
+            self.assertEqual(report['l1']['aggregate']['router_recall'], 1)
+            router = next(g for g in report['gates'] if g['id'] == 'l1_router_recall')
+            self.assertTrue(router['missing'])
+            self.assertIsNone(router['observed'])
+            self.assertEqual(report['coverage']['layers']['l1']['scheduled'], 2)
+
     def test_uses_frozen_cases_and_preserves_source(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

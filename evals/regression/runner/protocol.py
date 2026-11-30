@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 import re
 import shutil
+import math
+import sys
 from collections import Counter
 
 from runner.paths import CORPUS, HARNESS
@@ -55,7 +57,7 @@ def slot_path(slot):
         raise ValueError('Invalid saved slot kind or trial')
     if any(not isinstance(p, str) or not re.fullmatch(r'[a-z0-9][a-z0-9-]*', p) for p in parts):
         raise ValueError('Invalid saved slot path')
-    if slot.get('id') != ':'.join(parts):
+    if slot.get('id', ':'.join(parts)) != ':'.join(parts):
         raise ValueError('Saved slot identity does not match its definition')
     return Path(*parts)
 
@@ -66,6 +68,7 @@ def plan(slots):
     for slot in slots:
         slot_path(slot)
         row = {k: v for k, v in slot.items() if k not in ('status', 'detail')}
+        row.setdefault('id', ':'.join(slot_path(slot).parts))
         for key in ('case', 'task'):
             if key in row:
                 row[key] = {k: v for k, v in row[key].items() if k not in ('root', 'fixture_root')}
@@ -138,13 +141,103 @@ def verify(run_dir, contract, slots):
         raise ValueError('Effective executor/scorer changed; resume with the original harness')
     if digest(contract['scorer_files']) != contract.get('scorer_hash'):
         raise ValueError('Effective executor hash differs')
+    for slot in slots:
+        verify_trial(Path(run_dir) / slot_path(slot), slot, Path(run_dir) / 'runtime-full')
+
+
+def host_environment():
+    return {'python': sys.version.split()[0], 'platform': sys.platform}
+
+
+def verify_trial(dest, slot, runtime_full):
+    """Check the effective inputs; an executed project's edits are preserved."""
+    from runner import pi_runner
+    dest = Path(dest)
+    if not dest.exists():
+        return
+    try:
+        if slot['kind'] == 'l2':
+            task, condition = slot['task'], slot['condition']
+            prompt = task['directed_prompt'] if condition.get('prompt') == 'directed' else task['entry_prompt']
+            starter = tree_hashes(Path(task['root']) / 'project')
+            names = condition['skills']
+            skills_dir = dest / 'runtime' if names else None
+            expected_runtime = {f'{name}/{rel}': value for name in names
+                                for rel, value in tree_hashes(Path(runtime_full) / name).items()}
+            if tree_hashes(dest / 'runtime') != expected_runtime:
+                raise ValueError('runtime differs')
+        else:
+            from runner import l1_trigger
+            case = slot['case']
+            prompt, skills_dir = case['prompt'], Path(runtime_full)
+            starter = (tree_hashes(case.get('fixture_root') or CORPUS / 'l1/fixtures' / case['fixture'])
+                       if case.get('fixture') else {'README.md': hashlib.sha256(l1_trigger.EMPTY_README.encode()).hexdigest()})
+        if (dest / 'prompt.txt').is_symlink() or (dest / 'prompt.txt').read_text(encoding='utf-8') != prompt:
+            raise ValueError('prompt differs')
+        if json.loads((dest / 'starter-manifest.json').read_text(encoding='utf-8')) != starter:
+            raise ValueError('starter manifest differs')
+        started = any((dest / name).exists() for name in ('events.jsonl', 'invocation.json', 'process-result.json'))
+        if not started:
+            if tree_hashes(dest / 'project') != starter:
+                raise ValueError('unstarted project differs from starter')
+        else:
+            if not (dest / 'process-result.json').is_file():
+                raise ValueError('unfinished native execution; retain logs and use a fresh run')
+            invocation = json.loads((dest / 'invocation.json').read_text(encoding='utf-8'))
+            argv = invocation['argv']
+            expected = pi_runner.build_argv(dest, argv[0], skills_dir, prompt)
+            if argv != expected or invocation.get('cwd') != str((dest / 'project').resolve()):
+                raise ValueError('recorded invocation differs from planned inputs')
+    except (OSError, ValueError, KeyError, IndexError, TypeError) as exc:
+        raise ValueError(f'Materialized trial {dest.name}: {exc}') from exc
+
+
+def _result_problem(row, kind):
+    if type(row.get('valid_trial', True)) is not bool:
+        return 'invalid validity flag'
+    if 'native_status' in row and not isinstance(row['native_status'], dict):
+        return 'invalid native status'
+    if kind == 'l1':
+        if row.get('valid_trial', True) is False:
+            return None
+        if (type(row.get('correct')) is not bool or any(not isinstance(row.get(k), list)
+                for k in ('expected', 'fired', 'misses')) or 'enum_ok' not in row
+                or 'negative_false_positive' not in row):
+            return 'missing L1 scorer fields'
+    else:
+        score, usage = row.get('hidden_partial'), row.get('usage')
+        if type(score) not in (int, float) or not math.isfinite(score) or not 0 <= score <= 1:
+            return 'missing or invalid task score'
+        if not isinstance(row.get('fired_skills'), list) or not isinstance(usage, dict):
+            return 'missing L2 scorer fields'
+        if any(type(usage.get(k)) not in (int, float) or not math.isfinite(usage[k]) or usage[k] < 0
+               for k in ('input', 'cache_read', 'cache_write', 'output')):
+            return 'missing or invalid token fields'
+        if any(row.get(k) is not None and not isinstance(row[k], dict) for k in ('hidden', 'visible')):
+            return 'invalid product summary'
+    return None
+
+
+def _native_evidence(dest):
+    try:
+        for name in ('events.jsonl', 'invocation.json', 'process-result.json'):
+            path = dest / name
+            if not path.is_file() or path.is_symlink() or path.stat().st_size == 0:
+                return False
+        invocation = json.loads((dest / 'invocation.json').read_text(encoding='utf-8'))
+        process = json.loads((dest / 'process-result.json').read_text(encoding='utf-8'))
+        return (isinstance(invocation, dict) and isinstance(invocation.get('argv'), list)
+                and bool(invocation['argv']) and all(isinstance(a, str) for a in invocation['argv'])
+                and isinstance(process, dict) and 'exit_code' in process)
+    except (OSError, ValueError):
+        return False
 
 
 def collect_results(run_dir, slots):
     root = Path(run_dir)
     plan(slots)
     layers = {kind: {'scheduled': 0, 'recorded': 0, 'valid': 0, 'missing': [],
-                      'identity_mismatches': [], 'unreadable': [], 'unexpected': []}
+                      'identity_mismatches': [], 'unreadable': [], 'unexpected': [], 'missing_native_evidence': []}
               for kind in ('l1', 'l2')}
     expected, rows = set(), {'l1': [], 'l2': []}
     for slot in slots:
@@ -153,8 +246,9 @@ def collect_results(run_dir, slots):
         layer = layers[slot['kind']]
         layer['scheduled'] += 1
         path = root / rel
+        ident = ':'.join(rel.parts[:-1])
         if not path.exists():
-            layer['missing'].append(slot['id'])
+            layer['missing'].append(ident)
             continue
         try:
             if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
@@ -163,28 +257,45 @@ def collect_results(run_dir, slots):
             if not isinstance(row, dict):
                 raise ValueError('result is not an object')
         except (OSError, ValueError):
-            layer['unreadable'].append(slot['id'])
+            layer['unreadable'].append(ident)
             continue
         identity = (row.get('case'),) if slot['kind'] == 'l1' else (row.get('task'), row.get('condition'), row.get('trial'))
         want = (slot['case']['id'],) if slot['kind'] == 'l1' else (slot['task']['id'], slot['condition']['id'], f"t{slot['trial']}")
         if identity != want:
-            layer['identity_mismatches'].append(slot['id'])
+            layer['identity_mismatches'].append(ident)
             continue
+        if _result_problem(row, slot['kind']):
+            layer['unreadable'].append(ident)
+            continue
+        native = _native_evidence(path.parent)
+        if not native:
+            layer['missing_native_evidence'].append(ident)
         layer['recorded'] += 1
-        layer['valid'] += row.get('valid_trial', True) is True
+        layer['valid'] += row.get('valid_trial', True) is True and native
         rows[slot['kind']].append(row)
     for kind, pattern in (('l1', 'l1/*/result.json'), ('l2', 'l2/*/*/t*/result.json')):
         layers[kind]['unexpected'] = sorted(p.relative_to(root).as_posix() for p in root.glob(pattern)
                                             if p.relative_to(root).as_posix() not in expected)
     for layer in layers.values():
         layer['complete'] = (layer['recorded'] == layer['scheduled'] and not any(layer[k] for k in
-                             ('missing', 'unreadable', 'identity_mismatches', 'unexpected')))
+                             ('missing', 'unreadable', 'identity_mismatches', 'unexpected', 'missing_native_evidence')))
     return {'state': 'COMPLETE' if slots and all(x['complete'] for x in layers.values()) else 'INCOMPLETE',
-            'complete': bool(slots) and all(x['complete'] for x in layers.values()), 'layers': layers}, rows['l1'], rows['l2']
+            'complete': bool(slots) and all(x['complete'] for x in layers.values()),
+            'native_evidence_complete': bool(slots) and all(_native_evidence(root / slot_path(s)) for s in slots),
+            'layers': layers}, rows['l1'], rows['l2']
 
 
 def coverage(run_dir, slots):
     return collect_results(run_dir, slots)[0]
+
+
+def complete_metrics(metrics, coverage):
+    result = dict(metrics)
+    if not coverage['layers']['l1']['complete']:
+        result['l1'] = None
+    if not coverage['layers']['l2']['complete']:
+        result['l2'] = result['l3'] = None
+    return result
 
 
 def observed_models(run_dir, slots):
@@ -215,7 +326,7 @@ def observed_models(run_dir, slots):
                     identities[(*values, str(revision))] += 1
                     seen += 1
         if not seen:
-            missing.append(slot['id'])
+            missing.append(':'.join(slot_path(slot).parts))
     reported = sum(identities.values())
     return {'identities': [dict(zip(('provider', 'model', 'api', 'backend_revision'), key), events=count)
                            for key, count in sorted(identities.items())],

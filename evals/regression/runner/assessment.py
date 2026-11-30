@@ -2,6 +2,7 @@
 from collections import Counter, defaultdict
 import math
 import statistics
+from fractions import Fraction
 
 
 CONTRASTS = (
@@ -18,7 +19,45 @@ def _number(value):
 
 
 def _mean(values):
-    return round(statistics.mean(values), 4) if values else None
+    return round(float(_precise_mean(values)), 4) if values else None
+
+
+def _precise_mean(values):
+    return statistics.mean(Fraction(str(value)) for value in values)
+
+
+def _relationship(slots, reference, treatment, tasks):
+    pairs = {}
+    for slot in slots:
+        if slot['kind'] == 'l2':
+            pairs[(slot['task']['id'], slot['condition']['id'])] = slot
+    same_prompts, distinct_prompts, organic, directed, skills = [], [], [], [], []
+    for task in tasks:
+        a, b = pairs[(task, reference)], pairs[(task, treatment)]
+        prompts = []
+        for slot in (a, b):
+            key = 'directed_prompt' if slot['condition'].get('prompt') == 'directed' else 'entry_prompt'
+            prompts.append(slot['task'].get(key))
+        known = all(isinstance(p, str) and p for p in prompts)
+        same_prompts.append(known and prompts[0] == prompts[1])
+        distinct_prompts.append(known and prompts[0] != prompts[1])
+        organic.append(all(s['condition'].get('prompt', 'organic') == 'organic' for s in (a, b)))
+        directed.append(a['condition'].get('prompt', 'organic') == 'organic' and b['condition'].get('prompt') == 'directed')
+        skills.append((set(a['condition'].get('skills') or []), set(b['condition'].get('skills') or [])))
+    generic = f'记录条件 {reference} → {treatment}；提示或技能集合关系未确认'
+    if not tasks:
+        return generic, False
+    if reference == 'baseline' and treatment == 'full' and all(same_prompts) and all(organic) and all(not a and b for a, b in skills):
+        return '同 organic 提示下的套件可用性差异', True
+    if reference == 'full' and treatment == 'directed' and all(distinct_prompts) and all(directed) and all(a == b and bool(a) for a, b in skills):
+        return '同技能集合下的明确流程提示差异', True
+    if reference == 'baseline' and treatment == 'directed' and all(distinct_prompts) and all(directed) and all(not a and b for a, b in skills):
+        return '套件可用性与明确流程提示共同变化', True
+    if treatment == 'no-router' and all(same_prompts) and all('sdd-workflow-router' in a and b == a - {'sdd-workflow-router'} for a, b in skills):
+        return '移除 router 可用性，其余已记录技能和提示一致', True
+    if treatment == 'core5' and all(same_prompts) and all(b < a for a, b in skills):
+        return '同时移除多个技能的集合可用性差异', True
+    return generic, False
 
 
 def build(slots, l1_results, l2_results, coverage):
@@ -58,7 +97,7 @@ def build(slots, l1_results, l2_results, coverage):
         kinds_mean = {}
         for kind in ('code', 'process'):
             subset = [c for c in items if c['kind'] == kind]
-            kinds_mean[kind + '_task_macro_mean'] = _mean([c['mean'] for c in subset]) if subset and all(c['complete'] for c in subset) else None
+            kinds_mean[kind + '_task_macro_mean'] = _mean([_precise_mean(c['scores']) for c in subset]) if subset and all(c['complete'] for c in subset) else None
         conditions[condition] = {
             'tasks': len(items), 'complete_tasks': sum(c['complete'] for c in items),
             'scheduled': sum(c['scheduled'] for c in items), 'recorded': sum(c['recorded'] for c in items),
@@ -68,7 +107,7 @@ def build(slots, l1_results, l2_results, coverage):
             'process_tasks': sum(c['kind'] == 'process' for c in items),
             'code_saturated_tasks': [c['task'] for c in items if c['kind'] == 'code'
                                      and c['complete'] and c['maximum_runs'] == c['scheduled']],
-            'task_macro_mean': _mean([c['mean'] for c in items]) if complete else None,
+            'task_macro_mean': _mean([_precise_mean(c['scores']) for c in items]) if complete else None,
             **kinds_mean,
         }
     contrasts = {}
@@ -79,22 +118,25 @@ def build(slots, l1_results, l2_results, coverage):
         treatments = {c['task']: c for c in cells.values() if c['condition'] == treatment}
         shared = sorted(refs.keys() & treatments.keys())
         unmatched = sorted(refs.keys() ^ treatments.keys())
-        deltas = {task: round(statistics.mean(treatments[task]['scores']) - statistics.mean(refs[task]['scores']), 4)
+        precise_deltas = {task: _precise_mean(treatments[task]['scores']) - _precise_mean(refs[task]['scores'])
                   if refs[task]['complete'] and treatments[task]['complete'] else None for task in shared}
+        deltas = {task: round(float(d), 4) if d is not None else None for task, d in precise_deltas.items()}
         complete = (coverage.get('complete') is True and bool(shared) and not unmatched
                     and all(d is not None for d in deltas.values()))
-        values = list(deltas.values()) if complete else []
+        values = list(precise_deltas.values()) if complete else []
         leave_one_out = [(sum(values) - d) / (len(values) - 1) for d in values] if len(values) > 1 else []
+        description, relationship_verified = _relationship(slots, reference, treatment, shared)
         contrasts[name] = {
             'reference': reference, 'treatment': treatment, 'description': description,
+            'relationship_verified': relationship_verified,
             'state': 'COMPLETE' if complete else 'INCOMPLETE', 'tasks': shared, 'unmatched_tasks': unmatched,
             'task_deltas': deltas, 'task_macro_delta': _mean(values),
-            'improved_tasks': [t for t, d in deltas.items() if d is not None and d > 0],
-            'tied_tasks': [t for t, d in deltas.items() if d == 0],
-            'regressed_tasks': [t for t, d in deltas.items() if d is not None and d < 0],
-            'baseline_ceiling_tasks': [t for t in shared if refs[t]['complete'] and refs[t]['mean'] == 1],
-            'normalized_gain_eligible_tasks': [t for t in shared if refs[t]['complete'] and refs[t]['mean'] < 1],
-            'leave_one_task_out_range': [round(min(leave_one_out), 4), round(max(leave_one_out), 4)] if leave_one_out else None,
+            'improved_tasks': [t for t, d in precise_deltas.items() if d is not None and d > 0],
+            'tied_tasks': [t for t, d in precise_deltas.items() if d == 0],
+            'regressed_tasks': [t for t, d in precise_deltas.items() if d is not None and d < 0],
+            'baseline_ceiling_tasks': [t for t in shared if refs[t]['complete'] and _precise_mean(refs[t]['scores']) == 1],
+            'normalized_gain_eligible_tasks': [t for t in shared if refs[t]['complete'] and _precise_mean(refs[t]['scores']) < 1],
+            'leave_one_task_out_range': [round(float(min(leave_one_out)), 4), round(float(max(leave_one_out)), 4)] if leave_one_out else None,
         }
     enum_eligible = {key for key, case in l1_cases.items() if case.get('expect', {}).get('trigger') and case.get('enum_required', True)}
     enum_assessed, primary_unread, allowed_pairs, forbidden_pairs = 0, 0, Counter(), Counter()
@@ -137,7 +179,9 @@ def summary(report):
         conclusion = 'EVIDENCE_GAPS'
     else:
         conclusion = 'GATES_MET_IN_SCOPE'
-    return {'evidence_type': 'OFFLINE_REMEASUREMENT' if offline else 'RECORDED_MODEL_RUN',
+    evidence_type = ('RECORDED_MODEL_RUN' if (report.get('coverage') or {}).get('native_evidence_complete') is True
+                     else 'UNVERIFIED_RUN_RECORD')
+    return {'evidence_type': 'OFFLINE_REMEASUREMENT' if offline else evidence_type,
             'conclusion': conclusion, 'passed': passed, 'failed': failed, 'unknown': missing,
             'coverage': 'COMPLETE' if complete else 'UNKNOWN_OR_INCOMPLETE',
             'protocol': (report.get('protocol_verification') or {}).get('state', 'UNKNOWN'),

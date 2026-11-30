@@ -19,7 +19,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from runner import events, pi_runner, runtime as runtime_mod
+from runner import events, pi_runner, protocol, runtime as runtime_mod
 from runner.paths import CORPUS, CONFIG, HARNESS, suite_skills
 
 WRAPPER = HARNESS / 'runner' / '_run_tests.py'
@@ -72,6 +72,7 @@ def prepare_slot(task, condition, trial, run_dir, runtime_full):
     root = Path(task['root'])  # may be a str when replayed from slots.json
     dest = Path(run_dir) / 'l2' / task['id'] / condition['id'] / f't{trial}'
     if dest.exists():
+        protocol.verify_trial(dest, {'kind': 'l2', 'task': task, 'condition': condition}, runtime_full)
         return dest
     dest.mkdir(parents=True)
     project = dest / 'project'

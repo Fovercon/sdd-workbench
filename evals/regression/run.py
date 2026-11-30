@@ -6,7 +6,7 @@
   python3 evals/regression/run.py --profile smoke         # 冒烟(2 次运行)
   python3 evals/regression/run.py --profile standard      # 全量(L1+L2+L3)
   python3 evals/regression/run.py --accept <run_id>       # 把某次运行定为验收基线
-产物只写入 .eval-artifacts/regression/(可用 SDD_REGRESSION_ARTIFACTS 重定向),
+产物默认写入 ~/.sdd-regression/(可用 SDD_REGRESSION_ARTIFACTS 重定向),
 绝不安装或修改任何线上 skill。模型固定为显式 DeepSeek Flash,身份按运行记录。
 """
 import argparse
@@ -87,7 +87,7 @@ def collect(run_dir, conditions, args, manifest):
             if manifest.get('snapshot_hash') and runtime_mod.snapshot_hash(Path(run_dir) / 'runtime-full')['total'] != manifest['snapshot_hash']:
                 raise ValueError('Frozen runtime changed')
             report['protocol_verification'] = {'state': 'VERIFIED', 'reasons': []}
-        except ValueError as exc:
+        except (OSError, ValueError) as exc:
             report['protocol_verification'] = {'state': 'MISMATCH', 'reasons': [str(exc)]}
     report['l1'] = ({'aggregate': l1_trigger.aggregate(l1_results), 'n_cases': len(l1_results)}
                     if l1_results else None)
@@ -97,13 +97,11 @@ def collect(run_dir, conditions, args, manifest):
               for row in l2_results]
     report['l3'] = {'aggregate': l3_process.aggregate(checks)} if checks else None
     if args.judge and l2_results:
-        report['l3']['judge'] = l3_process.judge(run_dir, l2_e2e.load_tasks(),
+        frozen_tasks = list({s['task']['id']: s['task'] for s in saved_slots if s['kind'] == 'l2'}.values())
+        report['l3']['judge'] = l3_process.judge(run_dir, frozen_tasks,
                                                  executable=args.executable)
     metrics = compare.metric_layers(report)
-    if not coverage['layers']['l1']['complete']:
-        metrics['l1'] = None
-    if not coverage['layers']['l2']['complete']:
-        metrics['l2'] = metrics['l3'] = None
+    metrics = protocol.complete_metrics(metrics, coverage)
     if report['protocol_verification']['state'] != 'VERIFIED':
         metrics = {}
     report['gates'] = compare.evaluate_gates(metrics, contract.get('gates') if contract else None)
@@ -125,7 +123,7 @@ def main(argv=None):
                         help='把 error 槽位重新置为 pending 后再执行')
     parser.add_argument('--dry-run', action='store_true')
     parser.add_argument('--probe', action='store_true')
-    parser.add_argument('--run-dir', help='重入既有运行目录(配合 --layer l3/报告重生成)')
+    parser.add_argument('--run-dir', help='续跑同一归档根下具备冻结合同的运行；离线报告请用 rejudge.py')
     parser.add_argument('--accept', metavar='RUN_ID', help='将运行标记为验收基线(显式人工动作)')
     args = parser.parse_args(argv)
     if args.layer == 'l3':
@@ -139,6 +137,8 @@ def main(argv=None):
     if args.run_dir:
         run_dir = Path(args.run_dir)
         report_mod.ensure_writable_run(run_dir)
+        if run_dir.resolve().parent != runs_root().resolve():
+            parser.error('Resume requires the owning SDD_REGRESSION_ARTIFACTS root before any writes')
         if not run_dir.is_dir():
             parser.error(f'run dir 不存在: {run_dir}')
         manifest = json.loads((run_dir / 'manifest.json').read_text(encoding='utf-8'))
@@ -180,7 +180,7 @@ def main(argv=None):
                     'created_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
                     'profile': args.profile, 'layer': args.layer, 'suite_ref': args.suite_ref,
                     'revision': revision, 'max_parallel': args.max_parallel,
-                    'host_environment': {'python': sys.version.split()[0], 'platform': sys.platform},
+                    'host_environment': protocol.host_environment(),
                     'dirty': bool(_git('status', '--porcelain')),
                     'provider_model': f'{pi_runner.PROVIDER}/{pi_runner.MODEL}',
                     'harness_argv': list(argv) if argv is not None else sys.argv[1:]}
@@ -217,12 +217,17 @@ def main(argv=None):
         for slot in slots.all():
             print(f"  {slot['id']}  {slot['status']}")
         return
-    if not manifest.get('pi_environment'):
+    would_execute = bool(slots.pending() or (args.retry_errors and any(s['status'] == 'error' for s in slots.all())))
+    if would_execute and protocol.host_environment() != manifest.get('host_environment'):
+        parser.error('Host Python/platform differs from the original execution environment')
+    if would_execute and not manifest.get('pi_environment'):
         manifest['pi_environment'] = pi_runner.environment(args.executable)
         (run_dir / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding='utf-8')
-    elif slots.pending():
+    elif would_execute:
         observed = pi_runner.environment(args.executable)
-        if observed.get('pi_version') != manifest['pi_environment'].get('pi_version'):
+        original_version = manifest['pi_environment'].get('pi_version')
+        if (not observed.get('pi_version') or not original_version or str(original_version).startswith('UNAVAILABLE:')
+                or observed.get('pi_version') != original_version):
             parser.error('Pi version differs from the original execution environment')
 
     if args.retry_errors:

@@ -17,6 +17,20 @@ from runner.paths import ROOT, runs_root
 
 
 def rejudge(source, output, *, measurements=False):
+    if Path(output).is_symlink():
+        raise FileExistsError(f'Derived output already exists: {output}')
+    source, output = Path(source).resolve(), Path(output).resolve()
+    if output.is_relative_to(source) or source.is_relative_to(output):
+        raise ValueError('Derived output must be outside the source run')
+    if output.is_relative_to(ROOT):
+        raise ValueError('Derived output must be outside the repository')
+    for ancestor in output.parents:
+        if os.path.lexists(ancestor / 'SEALED.json'):
+            bundle = 'source bundle' if source.is_relative_to(ancestor) else 'bundle'
+            raise ValueError(f'Derived output must be outside the sealed {bundle}: {ancestor}')
+    reporting.ensure_writable_run(output)  # All modes guard before any derived write.
+    if output.exists():
+        raise FileExistsError(f'Derived output already exists: {output}')
     if measurements:
         return _review_measurements(source, output)
     source, output = Path(source).resolve(), Path(output).resolve()
@@ -47,6 +61,9 @@ def rejudge(source, output, *, measurements=False):
             continue
         for name in ('result.json', 'events.jsonl'):
             record(trial / name)
+        for name in ('invocation.json', 'process-result.json'):
+            if (trial / name).is_file():
+                record(trial / name)
         parsed = events.parse(trial / 'events.jsonl')
         old_result = json.loads((trial / 'result.json').read_text(encoding='utf-8'))
         fired = events.detect_skills(parsed, source / 'runtime-full', trial / 'project')
@@ -67,14 +84,20 @@ def rejudge(source, output, *, measurements=False):
                   'runtime_hash': snapshot,
                   'scorer_files': {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in
                       (Path(__file__), Path(events.__file__), Path(l1_trigger.__file__),
-                       Path(runtime.__file__))}}
+                       Path(runtime.__file__), Path(protocol.__file__), Path(compare.__file__),
+                       Path(assessment.__file__), Path(reporting.__file__))}}
     (output / 'provenance.json').write_text(json.dumps(provenance, ensure_ascii=False, indent=2),
                                           encoding='utf-8')
     aggregate = l1_trigger.aggregate(results)
+    coverage = protocol.coverage(source, slots)
+    metrics = protocol.complete_metrics({'l1': aggregate}, coverage)
     report = {'run_id': output.name, 'profile': 'offline-rejudge', 'manifest': manifest,
               'l1': {'aggregate': aggregate}, 'l2': None, 'l3': None,
-              'gates': compare.evaluate_gates({'l1': aggregate}),
+              'coverage': coverage, 'protocol_verification': {'state': 'NOT_APPLICABLE', 'reasons': ['Offline L1 detector calibration']},
+              'gates': compare.evaluate_gates(metrics),
               'optimization_hints': [provenance['scope']], 'comparison': None}
+    if (source / 'report.json').is_file():
+        report['original_gates'] = json.loads((source / 'report.json').read_text(encoding='utf-8')).get('gates', [])
     reporting.write_report(output, report)  # no index mutation or baseline acceptance
     return report
 
@@ -228,7 +251,7 @@ def _review_measurements(source, output):
     report['model_evidence'] = protocol.observed_models(source, list(slots.values()))
     report['assessment'] = assessment.build(list(slots.values()),
         [row for rel, row in rows.items() if rel.parts[0] == 'l1'], l2_rows, report['coverage'])
-    report['gates'] = compare.evaluate_gates(compare.metric_layers(report), frozen_gates) if frozen_gates else []
+    report['gates'] = compare.evaluate_gates(protocol.complete_metrics(compare.metric_layers(report), report['coverage']), frozen_gates) if frozen_gates else []
     if _source_inventory(source) != (files, directories):
         raise ValueError('Source run changed during measurement replay')
     if any(_sha256(path) != expected for path, expected in zip(scorer_paths, scorer_files.values())):

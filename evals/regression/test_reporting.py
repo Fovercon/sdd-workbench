@@ -99,7 +99,8 @@ class TestRenderAndIndex(unittest.TestCase):
         run_dir = runner.paths.runs_root() / 'r1'
         run_dir.mkdir(parents=True)
         report = _report()
-        report.update(coverage={'complete': True}, protocol_verification={'state': 'VERIFIED'},
+        report.update(coverage={'complete': True, 'native_evidence_complete': True},
+                      model_evidence={'complete': True}, protocol_verification={'state': 'VERIFIED'},
                       experiment={'schema': 1})
         path = reporting.finalize(report, run_dir)
         self.assertTrue(Path(path).exists())

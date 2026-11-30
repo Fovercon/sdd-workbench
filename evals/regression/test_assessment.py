@@ -104,10 +104,34 @@ class TestAssessment(unittest.TestCase):
         text = reporting.render_markdown(r)
         self.assertIn('结论与证据范围', text)
         self.assertIn('UNKNOWN', text)
+        self.assertIn('UNVERIFIED_RUN_RECORD', text)
         r['l2']['aggregate']['conditions']['directed'] = dict(r['l2']['aggregate']['conditions']['full'], mean_partial=.9)
         hints = '\n'.join(reporting.optimization_hints(r))
         self.assertNotIn('真正使用时有增益', hints)
         self.assertNotIn('贡献显著', hints)
+
+    def test_aggregate_precision_is_not_lost_at_displayed_cell_means(self):
+        slots, rows = dataset({'a': {'directed': [1, 1, 1]},
+                               'b': {'directed': [1, 1, .5]}, 'c': {'directed': [1, .6, .6]}})
+        for slot in slots:
+            slot['task']['kind'] = 'process'
+        self.assertEqual(analyze(slots, rows)['conditions']['directed']['process_task_macro_mean'], .8556)
+
+    def test_contrast_interpretation_checks_saved_prompts_and_memberships(self):
+        slots, rows = dataset({'a': {'baseline': [1], 'full': [1], 'directed': [1]}})
+        for slot in slots:
+            slot['task'].update(entry_prompt='organic', directed_prompt='explicit instructions')
+            slot['condition'].update(prompt='organic' if slot['condition']['id'] == 'baseline' else 'directed',
+                                     skills=[] if slot['condition']['id'] == 'baseline' else ['router'])
+        out = analyze(slots, rows)['contrasts']
+        self.assertNotIn('同 organic', out['full_vs_baseline']['description'])
+        slots[2]['condition']['skills'] = ['different-skill']
+        out = analyze(slots, rows)['contrasts']
+        self.assertNotIn('同技能集合', out['directed_vs_full']['description'])
+
+    def test_front_page_explains_verdict_codes_in_chinese(self):
+        r = dict(_report(), profile='offline-measurement-review', measurement_review={})
+        self.assertIn('仅为离线测量修正', reporting.render_markdown(r))
 
 
 if __name__ == '__main__':

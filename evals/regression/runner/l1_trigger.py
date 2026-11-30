@@ -12,6 +12,9 @@ from pathlib import Path
 
 from runner import events, pi_runner
 from runner.paths import CORPUS
+from runner import protocol
+
+EMPTY_README = '# 空仓库\n本项目尚未初始化任何内容。\n'
 
 OUTCOME_ENUMS = {
     'sdd-workflow-router': ('NEXT_STEP_READY', 'HUMAN_DECISION_REQUIRED', 'RECONCILIATION_REQUIRED',
@@ -79,16 +82,18 @@ def slot_dir(run_dir, case):
 def prepare(case, run_dir, timeout):
     dest = slot_dir(run_dir, case)
     if dest.exists():
+        protocol.verify_trial(dest, {'kind': 'l1', 'case': case}, Path(run_dir) / 'runtime-full')
         return None  # resume: logs already present or partial
     dest.mkdir(parents=True)
     project = dest / 'project'
     fixture = case.get('fixture')
     if fixture is None:
         project.mkdir()
-        (project / 'README.md').write_text('# 空仓库\n本项目尚未初始化任何内容。\n', encoding='utf-8')
+        (project / 'README.md').write_text(EMPTY_README, encoding='utf-8')
     else:
         shutil.copytree(Path(case.get('fixture_root') or CORPUS / 'l1' / 'fixtures' / fixture), project)
     (dest / 'prompt.txt').write_text(case['prompt'], encoding='utf-8')
+    (dest / 'starter-manifest.json').write_text(json.dumps(protocol.tree_hashes(project), indent=2), encoding='utf-8')
     (dest / 'slot-meta.json').write_text(json.dumps(
         {'id': case['id'], 'category': case['category'], 'timeout': timeout},
         ensure_ascii=False, indent=2), encoding='utf-8')

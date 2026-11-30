@@ -83,6 +83,9 @@ class TestMeasurementReplay(unittest.TestCase):
         })
         _write_json(self.l1 / 'events.jsonl',
                     {'type': 'result', 'usage': {'input_tokens': 5, 'completion_tokens': 3}})
+        for dest in (self.l1, self.l2):
+            _write_json(dest / 'invocation.json', {'argv': ['saved-pi'], 'cwd': str(dest / 'project')})
+            _write_json(dest / 'process-result.json', {'exit_code': 0, 'seconds': 2 if dest == self.l1 else 3})
         events = [
             {'type': 'tool_execution_start', 'toolCallId': 'local', 'toolName': 'bash',
              'args': {'command': 'python3 -m unittest discover -s tests'}},
@@ -168,6 +171,35 @@ class TestMeasurementReplay(unittest.TestCase):
                          hashlib.sha256(Path(paths.__file__).read_bytes()).hexdigest())
         self.assertEqual(before, _source_hashes(self.source))
         self.assertEqual(index.read_text(), '{"runs":[],"accepted_run_id":"keep-me"}')
+
+    def test_unexpected_results_suppress_projected_l3_gates(self):
+        original = _read_json(self.source / 'report.json')
+        original['gates'][0].update(threshold=0, observed=0, passed=True)
+        _write_json(self.source / 'report.json', original)
+        extra = self.source / 'l2/unplanned/full/t1'
+        extra.mkdir(parents=True)
+        _write_json(extra / 'result.json', {'task': 'unplanned'})
+        report = rejudge(self.source, self.output, measurements=True)
+        self.assertFalse(report['coverage']['complete'])
+        self.assertTrue(report['gates'][0]['missing'])
+        self.assertIsNone(report['gates'][0]['observed'])
+        self.assertEqual(report['original_gates'], original['gates'])
+
+    def test_legacy_slot_descriptors_need_no_redundant_id(self):
+        slots = _read_json(self.source / 'slots.json')
+        for slot in slots['slots']:
+            slot.pop('id')
+        _write_json(self.source / 'slots.json', slots)
+        self.assertEqual(rejudge(self.source, self.output, measurements=True)['telemetry']['n_slots'], 2)
+
+    def test_l1_replay_rejects_sealed_output_before_creating_files(self):
+        bundle = self.root / 'sealed'
+        bundle.mkdir()
+        (bundle / 'SEALED.json').write_text('{}')
+        output = bundle / 'derived'
+        with self.assertRaisesRegex(ValueError, 'sealed'):
+            rejudge(self.source, output)
+        self.assertFalse(output.exists())
 
     def test_legacy_per_task_gap_is_the_same_during_live_collection_and_replay(self):
         before = _source_hashes(self.source)

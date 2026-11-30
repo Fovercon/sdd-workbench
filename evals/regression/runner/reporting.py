@@ -54,9 +54,13 @@ def _run_path(run_id):
 
 def ensure_writable_run(run_dir):
     protocol.ensure_mutable(run_dir)
-    accepted = load_index().get('accepted_run_id')
-    if accepted and Path(run_dir).resolve() == _run_path(accepted).resolve():
-        raise ValueError('Cannot overwrite the accepted run; use a fresh derived output')
+    for path in {index_path(), Path(run_dir).resolve().parent / 'index.json'}:
+        if path.is_file():
+            accepted = json.loads(path.read_text(encoding='utf-8')).get('accepted_run_id')
+            if accepted:
+                _run_path(accepted)  # Validate the ID independently of this index's location.
+                if Path(run_dir).resolve() == (path.parent / accepted).resolve():
+                    raise ValueError('Cannot overwrite the accepted run; use a fresh derived output')
 
 
 def accept(run_id):
@@ -68,6 +72,8 @@ def accept(run_id):
     if (report.get('run_id') != run_id or 'measurement_review' in report
             or report.get('profile', '').startswith('offline-')
             or (report.get('coverage') or {}).get('complete') is not True
+            or (report.get('coverage') or {}).get('native_evidence_complete') is not True
+            or (report.get('model_evidence') or {}).get('complete') is not True
             or (report.get('protocol_verification') or {}).get('state') != 'VERIFIED'
             or (report.get('experiment') or {}).get('schema') != 1):
         raise ValueError('Baseline needs a complete live report with a verified frozen protocol')
@@ -97,14 +103,15 @@ def load_accepted_report(exclude_run_id=None):
         state = 'MISSING'
     else:
         data = path.read_bytes()
-        try:
-            report = json.loads(data)
-            if not isinstance(report, dict):
-                raise ValueError('report is not an object')
-            checksum = index.get('accepted_report_sha256')
-            state = 'UNPINNED' if not checksum else ('VERIFIED' if hashlib.sha256(data).hexdigest() == checksum else 'MISMATCH')
-        except ValueError:
-            report, state = {'run_id': accepted}, 'UNREADABLE'
+        checksum = index.get('accepted_report_sha256')
+        state = 'UNPINNED' if not checksum else ('VERIFIED' if hashlib.sha256(data).hexdigest() == checksum else 'MISMATCH')
+        if state == 'VERIFIED':
+            try:
+                report = json.loads(data)
+                if not isinstance(report, dict) or report.get('run_id') != accepted:
+                    raise ValueError('invalid report identity')
+            except ValueError:
+                report, state = {'run_id': accepted}, 'UNREADABLE'
     report['baseline_integrity'] = {'state': state, 'expected_sha256': index.get('accepted_report_sha256')}
     return report
 
@@ -134,7 +141,7 @@ def optimization_hints(report):
     gains = fvb.get('normalized_gain_per_task') or {}
     negative_tasks = [t for t, g in gains.items() if g is not None and g < 0]
     if negative_tasks:
-        hints.append(f"L2 套件负贡献任务:{', '.join(sorted(negative_tasks))} —— 复查该场景是否被过度流程拖累。")
+        hints.append(f"L2 full 相对 baseline 观察分数较低的任务:{', '.join(sorted(negative_tasks))};复核实际任务与流程，不能直接归因。")
     conditions = l2.get('conditions') or {}
     for cond, metrics in sorted(conditions.items()):
         if metrics.get('n_invalid'):
@@ -189,8 +196,13 @@ def render_markdown(report):
     lines.append(f"# SDD Workbench 回归评测报告 — {report['run_id']}")
     lines.append('')
     overview = assessment.summary(report)
+    explanations = {'MEASUREMENT_ONLY': '仅为离线测量修正，不是新模型行为成绩',
+                    'EVIDENCE_INCOMPLETE': '证据或计划不完整，暂不能验收',
+                    'GATES_NOT_MET': '本次范围有实测未达门值',
+                    'EVIDENCE_GAPS': '仍有待核证据，不能当作全绿',
+                    'GATES_MET_IN_SCOPE': '本次范围门值满足，仍需审视样本与限制'}
     lines.extend(['## 结论与证据范围', '',
-                  f"- 证据类型：{overview['evidence_type']}；结论：**{overview['conclusion']}**。",
+                  f"- **{explanations[overview['conclusion']]}**（{overview['conclusion']}）；证据类型：{overview['evidence_type']}。",
                   f"- 计划完成度：{overview['coverage']}；冻结协议：{overview['protocol']}；基线可比性：{overview['baseline_comparability']}。",
                   f"- 门值：通过 {overview['passed']}，实测未达 {len(overview['failed'])}，证据未知 {len(overview['unknown'])}。",
                   '- 门通过只适用于已记录范围，不自动接受基线或批准发布；离线重判不代表新模型行为。'])
@@ -198,7 +210,8 @@ def render_markdown(report):
     for layer, counts in coverage.get('layers', {}).items():
         lines.append(f"- {layer.upper()}：计划 {counts.get('scheduled')}，结果 {counts.get('recorded')}，有效 {counts.get('valid')}；"
                      f"缺失 {len(counts.get('missing', []))}，额外 {len(counts.get('unexpected', []))}，"
-                     f"身份不符/不可读 {len(counts.get('identity_mismatches', [])) + len(counts.get('unreadable', []))}。")
+                     f"身份不符/不可读 {len(counts.get('identity_mismatches', [])) + len(counts.get('unreadable', []))}，"
+                     f"原生执行证据缺口 {len(counts.get('missing_native_evidence', []))}。")
     for reason in (report.get('protocol_verification') or {}).get('reasons', []):
         lines.append('- 协议缺口：' + reason)
     lines.append('- 结论是固定语料、小样本下的描述；未共享随机种子，不作总体可靠性或因果效果认证。')
@@ -391,6 +404,10 @@ def render_markdown(report):
         lines.append(f"- 基线运行:{diff.get('previous_run_id')}")
         comparable = diff.get('comparability') or {}
         lines.append(f"- 可比性：{comparable.get('state', 'UNKNOWN')}；只允许记录条件下的描述性差值。")
+        if comparable.get('state') == 'UNKNOWN':
+            lines.append('- 对照证据不足，未计算自动增益或门恢复；下列字段是缺口，不能当作相同。')
+        elif comparable.get('state') == 'BLOCKED':
+            lines.append('- 已发现实验条件不一致，已停止自动比较。')
         for reason in comparable.get('reasons', []):
             lines.append('- 不比较的原因：' + reason)
         for reason in comparable.get('limitations', []):
@@ -438,6 +455,8 @@ def write_report(run_dir, report):
 
 def finalize(report, run_dir):
     ensure_writable_run(run_dir)
+    if Path(run_dir).resolve().parent != runs_root().resolve():
+        raise ValueError('Finalization requires the owning artifacts root')
     report['optimization_hints'] = optimization_hints(report)
     previous = load_accepted_report(exclude_run_id=report['run_id'])
     report['comparison'] = compare.diff_reports(report, previous)

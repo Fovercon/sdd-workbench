@@ -18,7 +18,7 @@ def report(run_id='r1'):
                          'host_environment': {'python': '3.12', 'platform': 'linux'}},
             'experiment': dict(schema=1, **{key: 'a' * 64 for key in
                                ('plan_hash', 'corpus_hash', 'scorer_hash', 'gates_hash')}),
-            'coverage': {'complete': True, 'layers': {'l1': {'scheduled': 1, 'recorded': 1, 'valid': 1},
+            'coverage': {'complete': True, 'native_evidence_complete': True, 'layers': {'l1': {'scheduled': 1, 'recorded': 1, 'valid': 1},
                                                       'l2': {'scheduled': 1, 'recorded': 1, 'valid': 1}}},
             'protocol_verification': {'state': 'VERIFIED'},
             'model_evidence': {'complete': True, 'identities': [{'provider': 'deepseek', 'model': 'deepseek-flash',
@@ -79,6 +79,13 @@ class TestComparability(unittest.TestCase):
         self.assertEqual(compare.diff_reports(new, old)['gates_regressed'], ['quality'])
         self.assertEqual(compare.diff_reports(old, new)['gates_recovered'], ['quality'])
 
+    def test_matching_unavailable_client_versions_remain_unknown(self):
+        for version in ('', 'UNAVAILABLE: probe failed', 'NOT_REPORTED'):
+            old, new = report(), report('new')
+            old['manifest']['pi_environment']['pi_version'] = version
+            new['manifest']['pi_environment']['pi_version'] = version
+            self.assertEqual(compare.diff_reports(new, old)['comparability']['state'], 'UNKNOWN')
+
 
 class TestAcceptedIntegrity(unittest.TestCase):
     def setUp(self):
@@ -132,6 +139,28 @@ class TestAcceptedIntegrity(unittest.TestCase):
                 reporting.accept(row['run_id'])
         with self.assertRaises(ValueError):
             reporting.accept('../elsewhere')
+
+    def test_artifact_override_does_not_bypass_another_roots_accepted_guard(self):
+        root = self.save(report('a')); reporting.accept('a')
+        original = (root / 'report.json').read_bytes()
+        os.environ['SDD_REGRESSION_ARTIFACTS'] = str(root.parent.parent / 'other-root')
+        with self.assertRaisesRegex(ValueError, 'accepted'):
+            reporting.write_report(root, report('a'))
+        self.assertEqual((root / 'report.json').read_bytes(), original)
+
+    def test_drifted_baseline_contents_are_not_interpreted(self):
+        root = self.save(report('a')); reporting.accept('a')
+        (root / 'report.json').write_text('{"profile":null}')
+        diff = compare.diff_reports(report('next'), reporting.load_accepted_report())
+        self.assertEqual(diff['previous_run_id'], 'a')
+        self.assertEqual(diff['comparability']['state'], 'UNKNOWN')
+
+    def test_absent_native_identity_or_execution_evidence_cannot_be_accepted(self):
+        for name, change in (('model-gap', {'model_evidence': {'complete': False}}),
+                             ('logs-gap', {'coverage': {'complete': True, 'native_evidence_complete': False}})):
+            self.save(dict(report(name), **change))
+            with self.assertRaises(ValueError):
+                reporting.accept(name)
 
 
 if __name__ == '__main__':

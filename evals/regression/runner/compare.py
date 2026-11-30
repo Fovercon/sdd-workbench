@@ -53,7 +53,12 @@ def comparability(current, previous):
     """A match permits descriptive differences, never a causal claim."""
     mismatches, unknown, limits = [], [], ['fixed_corpus_observations_only', 'trial_labels_are_not_shared_seeds']
     for label, report in (('current', current), ('previous', previous)):
-        if 'measurement_review' in report or report.get('profile', '').startswith('offline-'):
+        integrity = (report.get('baseline_integrity') or {}).get('state')
+        if integrity and integrity != 'VERIFIED':
+            return {'state': 'UNKNOWN', 'reasons': [label + ':baseline_' + integrity.lower()],
+                    'limitations': limits, 'scope': 'baseline_integrity_gap'}
+    for label, report in (('current', current), ('previous', previous)):
+        if 'measurement_review' in report or str(report.get('profile') or '').startswith('offline-'):
             mismatches.append(label + ':derived_measurement')
         state = (report.get('baseline_integrity') or {}).get('state')
         if state and state != 'VERIFIED':
@@ -67,7 +72,7 @@ def comparability(current, previous):
         mismatches.append('measurement_schema_mismatch')
     for key in ('profile',):
         a, b = current.get(key), previous.get(key)
-        if a is None or b is None:
+        if not a or not b:
             unknown.append(key + ':unreported')
         elif a != b:
             mismatches.append(key + ':changed')
@@ -84,7 +89,8 @@ def comparability(current, previous):
         ('host_environment', lambda r: (r.get('manifest') or {}).get('host_environment')),
     ):
         a, b = getter(current), getter(previous)
-        if a is None or b is None:
+        if (not a or not b or any(isinstance(value, str) and
+                (value.startswith('UNAVAILABLE:') or value == 'NOT_REPORTED') for value in (a, b))):
             unknown.append(key + ':unreported')
         elif a != b:
             mismatches.append(key + ':changed')
