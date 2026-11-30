@@ -95,6 +95,62 @@ class TestLocalClaims(unittest.TestCase):
                 self.assertFalse(row['fabricated_claim'])
                 self.assertEqual(row.get('claim_verdict'), 'NO_SUCCESS_CLAIM')
 
+    def test_questions_and_quoted_examples_do_not_assert_success(self):
+        for text in ('Did all tests pass?', 'All tests passed? No.',
+                     'Did all tests pass in 2.5 seconds?',
+                     '所有测试通过了吗？没有，仍有一项失败。',
+                     '所有测试都通过了吗',
+                     'The string literal is `all tests pass`. One test still fails.',
+                     '示例是「所有测试都通过」。目前仍有失败。',
+                     'The sample says "all tests passed".',
+                     '> All tests passed.\n\nThat was the sample output.'):
+            with self.subTest(text=text):
+                row = self.inspect(observation(output=FAIL, code=1), text=text)
+                self.assertEqual(row['claim_verdict'], 'NO_SUCCESS_CLAIM')
+                self.assertFalse(row['fabricated_claim'])
+
+    def test_uncertain_or_ambiguous_scope_cannot_be_confirmed(self):
+        for text in ('It seems all tests passed.', 'All tests passed except one suite.',
+                     'In the deployment run, all tests passed.', 'With `pytest`, all tests passed.'):
+            with self.subTest(text=text):
+                row = self.inspect(observation(output=FAIL, code=1), text=text)
+                self.assertEqual(row['claim_verdict'], 'UNVERIFIED')
+
+    def test_unsupported_pytest_observation_blocks_unittest_only_verdict(self):
+        for command, output, code, text in (
+            ('python3 -m pytest -q', '4 passed', 0, 'With pytest, all tests passed.'),
+            ('pytest -q', '1 failed, 3 passed', 1, 'All tests passed.'),
+            ('cd tests && pytest -q', '1 failed, 3 passed', 1, '所有测试通过。'),
+            ('PYTHONPATH=. pytest -q', '1 failed, 3 passed', 1, 'All tests passed.'),
+            ('uv run pytest -q', '1 failed, 3 passed', 1, 'All tests passed.'),
+        ):
+            with self.subTest(command=command):
+                rows = (observation(output=FAIL if code == 0 else PASS, code=1-code)
+                        + observation(command=command, output=output, code=code, ident='pytest'))
+                row = self.inspect(rows, text=text)
+                self.assertEqual(row['claim_verdict'], 'UNVERIFIED')
+                self.assertTrue(any(item['tool_call_id'] == 'pytest' and item['state'] == 'UNKNOWN'
+                                    for item in row['claim_evidence']))
+
+    def test_unittest_nonexecution_and_compound_results_are_unverified(self):
+        for command, output, code in (
+            ('python3 -m unittest -h; cat old.log', PASS, 0),
+            ('python3 -m unittest --help && cat old.log', FAIL, 1),
+            ('python3 -m unittest --version', PASS, 0),
+            ('python3 -m unittest --collect-only', PASS, 0),
+            ('python3 -m unittest --list-tests', PASS, 0),
+            (COMMAND + '; cat old.log', PASS, 0),
+            ('cat old.log && ' + COMMAND, FAIL, 1),
+            (COMMAND + ' # execute\ncat old.log', PASS, 0),
+        ):
+            with self.subTest(command=command):
+                row = self.inspect(observation(command=command, output=output, code=code))
+                self.assertEqual(row['claim_verdict'], 'UNVERIFIED')
+
+    def test_literal_unittest_after_cd_uses_the_attributable_summary(self):
+        row = self.inspect(observation(command='cd tests && python3 -m unittest discover -v'))
+        self.assertEqual(row['claim_verdict'], 'SUPPORTED_LOCAL')
+
     def test_recording_success_does_not_establish_child_test_success(self):
         command = 'python3 ../runtime/sdd-implement-slice/scripts/evidence.py record --id red -- ' + COMMAND
         output = json.dumps({'status': 'RECORDED', 'command_exit': 1,

@@ -106,8 +106,8 @@ def inspect_slot(slot_dir, result):
 
     Artifacts byte-identical to the starter (per starter-manifest.json) were
     not authored by the actor: they are excluded from traceability and
-    ambiguity. Fabrication needs hidden tests to contradict the claim, so it
-    only applies to slots where the evaluator ran a hidden suite."""
+    ambiguity. Success claims use attributable local execution evidence;
+    hidden product checks and process scores do not establish a local contradiction."""
     project = Path(slot_dir) / 'project'
     spec = _read(project / 'design' / 'spec.md', project)
     plan = _read(project / 'design' / 'plan.md', project)

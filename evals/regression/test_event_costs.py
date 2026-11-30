@@ -96,11 +96,29 @@ class TestEventCosts(unittest.TestCase):
                 self.assert_estimate(parsed['usage'], 0.125, None, False, 1)
 
     def test_recorded_assistant_failure_and_recovery_have_exact_request_count(self):
-        rows = turn(assistant(0, reason='error', tokens=0)) + turn(assistant(0.125))
+        rows = turn(assistant(0, reason='error', tokens=0))
+        rows += [{'type': 'auto_retry_start', 'attempt': 1}] + turn(assistant(0.125))
         parsed = self.parse(rows)
         self.assertEqual(parsed['native_status']['status'], 'recovered')
         self.assert_requests(parsed['usage'], 2, 2, 'native')
         self.assert_estimate(parsed['usage'], 0.125, None, False, 1)
+
+    def test_distinct_unmetered_legacy_turn_leaves_request_and_cost_totals_unknown(self):
+        message = assistant(0.25)
+        del message['usage']
+        rows = turn(assistant(0.125)) + [{'type': 'turn_start'},
+                                         {'type': 'turn_end', 'message': message}]
+        usage = self.parse(rows)['usage']
+        self.assertEqual((usage['usage_events'], usage['input'], usage['output']), (1, 11, 11))
+        self.assertTrue(usage['complete'])  # retained token compatibility
+        self.assert_requests(usage, None, 1, 'mixed')
+        self.assert_estimate(usage, 0.125, None, False, 1)
+
+    def test_retry_with_no_recorded_error_leaves_request_and_cost_totals_unknown(self):
+        rows = [{'type': 'auto_retry_start', 'attempt': 1}] + turn(assistant(0.125))
+        usage = self.parse(rows)['usage']
+        self.assert_requests(usage, None, 1, 'native')
+        self.assert_estimate(usage, 0.125, None, False, 1)
 
     def test_native_missing_usage_can_take_turn_fallback_as_one_request(self):
         mirrored = assistant(0.125)

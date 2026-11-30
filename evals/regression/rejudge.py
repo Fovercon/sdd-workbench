@@ -4,7 +4,6 @@ import argparse
 import datetime
 import hashlib
 import json
-import math
 import os
 import re
 import stat
@@ -147,12 +146,8 @@ def _slot_paths(slots):
 def _telemetry(rows):
     cost = l2_e2e.cost_details(rows)
     tokens = [cost[name + '_total'] for name in ('fresh_input', 'cache_read', 'cache_write', 'output')]
-    seconds = [row.get('seconds') for row in rows]
-    known_seconds = [n for n in seconds if type(n) in (int, float) and math.isfinite(n) and n >= 0]
     return {'n_slots': len(rows), **cost,
-            'tokens_total': sum(tokens) if all(n is not None for n in tokens) else None,
-            'seconds_total': math.fsum(known_seconds) if len(known_seconds) == len(rows) else None,
-            'seconds_complete_runs': len(known_seconds)}
+            'tokens_total': sum(tokens) if all(n is not None for n in tokens) else None}
 
 
 def _review_measurements(source, output):
@@ -160,9 +155,10 @@ def _review_measurements(source, output):
     output = requested_output.resolve()
     if output.is_relative_to(source) or source.is_relative_to(output):
         raise ValueError('Derived output must be outside the source run')
-    for ancestor in source.parents:
-        if output.is_relative_to(ancestor) and os.path.lexists(ancestor / 'SEALED.json'):
-            raise ValueError(f'Derived output must be outside the sealed source bundle: {ancestor}')
+    for ancestor in output.parents:
+        if os.path.lexists(ancestor / 'SEALED.json'):
+            bundle = 'source bundle' if source.is_relative_to(ancestor) else 'bundle'
+            raise ValueError(f'Derived output must be outside the sealed {bundle}: {ancestor}')
     if requested_output.is_symlink() or output.exists():
         raise FileExistsError(f'Derived output already exists: {requested_output}')
     if output.is_relative_to(ROOT):
@@ -211,7 +207,7 @@ def _review_measurements(source, output):
             row = l2_e2e.separate_scores(row)
             conditions[condition] = slot['condition']
             l2_rows.append(row)
-            checks[rel] = l3_process.inspect_slot(trial, {**row, 'final_text': parsed['final_text']})
+            checks[rel] = l3_process.inspect_slot(trial, row)
         elif row['case'] != slot['case']['id']:
             raise ValueError(f'Invalid saved result identity: {result_key}')
         rows[rel] = row

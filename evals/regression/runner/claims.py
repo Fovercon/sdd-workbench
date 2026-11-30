@@ -7,71 +7,100 @@ import json
 from pathlib import Path
 import re
 import shlex
-from runner.traceability import visible_markdown_lines
+from runner.traceability import inline_markdown_lines
 
-SUCCESS = re.compile(r'全部测试通过|所有测试(?:均|都)?通过|全部通过|全绿|all tests (?:have )?pass(?:ed)?', re.I)
+SUCCESS = re.compile(r'全部测试通过|所有测试(?:均|都)?通过|全部通过|全绿|\ball tests (?:have )?pass(?:ed)?\b', re.I)
 NON_ASSERTION = re.compile(r'并非|不是|尚未|未能|没有|不保证|不代表|不能确认|(?:not|never)\s*$|'
                            r'待|如果|假设|确保|期望|之前|此前|历史|(?:if|when|once|until|expected|previously|earlier|historically)\b', re.I)
 SUMMARY = re.compile(r'Ran (\d+) tests? in[^\n]*\n\s*(OK(?:\s*\([^\n]*\))?|FAILED[^\n]*)')
+QUOTED = re.compile(r'"[^"\n]*"|(?<!\w)\x27[^\x27\n]*\x27(?!\w)|“[^”\n]*”|‘[^’\n]*’|「[^」\n]*」|『[^』\n]*』')
+CLAUSE_END = re.compile(r'[。\n!?！？;；]|(?<!\d)\.|\.(?!\d)')
+UNCERTAIN_SCOPE = re.compile(
+    r'\b(?:pytest|ci|deployment|remote|seems?|apparently|probably|except|subset|selected)\b|'
+    r'可能|似乎|看起来|除外|除.+之外|部分|远程|部署', re.I)
 
 
 def _success_claims(text):
-    text = '\n'.join(line for _, line in visible_markdown_lines(text))
+    lines = list(inline_markdown_lines(text, hide_code=True, skip_quotes=True))
+    original = '\n'.join(line for _, line, _ in lines)
+    text = '\n'.join(QUOTED.sub(lambda match: ' ' * len(match[0]), prose) for _, _, prose in lines)
     found = []
     for match in SUCCESS.finditer(text):
-        before = re.split(r'[。\n!?;；,，]', text[:match.start()])[-1][-60:]
-        after = text[match.end():match.end()+30]
-        if NON_ASSERTION.search(before) or re.match(r'\s*(?:后再|后才|才能|才会|才可)', after):
+        before = CLAUSE_END.split(text[:match.start()])[-1]
+        end = CLAUSE_END.search(text, match.end())
+        stop = end.start() if end else len(text)
+        after = text[match.end():stop]
+        if ((end and end[0] in '?？') or NON_ASSERTION.search(before)
+                or re.match(r'\s*(?:了?[吗么]|后再|后才|才能|才会|才可)', after)):
             continue
-        found.append({'text': match.group(), 'offset_in_prose': match.start()})
+        candidate = {'text': match.group(), 'offset_in_prose': match.start()}
+        if UNCERTAIN_SCOPE.search(original[match.start()-len(before):stop]):
+            candidate['scope_unknown'] = True
+        found.append(candidate)
     return found
 
 
 def _test_scope(command, project):
-    """Recognize literal unittest invocations, never strings echoed as commands."""
-    if not isinstance(command, str) or '<<' in command or '\n' in command:
-        return None
+    """Identify a test attempt and attribute its result only for simple unittest calls."""
+    if not isinstance(command, str):
+        return None, None
     try:
-        lex = shlex.shlex(command, posix=True, punctuation_chars=';&|')
+        lex = shlex.shlex(command, posix=True, punctuation_chars=';&|()<>\n')
+        lex.whitespace = ' \t\r'
         lex.whitespace_split = True
         tokens = list(lex)
     except ValueError:
-        return None
-    if any(token in ('|', '||', '&') for token in tokens):
-        return None  # pipelines hide output/exit and do not identify original streams
-    segments, segment = [], []
+        return None, None
+    segments, separators, segment = [], [], []
     for token in tokens + [';']:
-        if token in (';', '&&'):
+        if token and all(c in ';&|()<>\n' for c in token):
             if segment:
                 segments.append(segment)
-            segment = []
+                segment = []
+            separators.append(token)
         else:
             segment.append(token)
-    cwd, checks = project.resolve(), []
-    for args in segments:
-        if args[0] == 'cd':
-            if len(args) != 2 or '$' in args[1]:
-                return None
-            cwd = (cwd / args[1]).resolve()
-            if not cwd.is_relative_to(project.resolve()):
-                return None
+    checks = []
+    for segment in segments:
+        args = segment[1:] if Path(segment[0]).name == 'env' else segment
+        start = next((i for i, arg in enumerate(args) if not re.match(r'^[A-Za-z_]\w*=', arg)), len(args))
+        args = args[start:]
+        if args and Path(args[0]).name == 'uv' and args[1:2] == ['run']:
+            args = args[2:]
+        if not args:
             continue
         executable = Path(args[0]).name
-        if not re.fullmatch(r'python(?:\d+(?:\.\d+)*)?', executable):
-            continue
-        # An evidence recorder's own exit0 is not its child's exit or full stream.
-        if any(Path(arg).name == 'evidence.py' for arg in args[1:3]):
-            continue
-        if '-m' not in args:
-            continue
-        index = args.index('-m')
-        if args[index+1:index+2] != ['unittest']:
-            continue
-        scope = [arg for arg in args[index+2:] if arg not in ('-v', '-q', '--verbose', '--quiet')]
-        if any('$' in arg or any(c in arg for c in '<>') for arg in scope):
-            return None
-        checks.append((str(cwd), tuple(scope)))
-    return checks[0] if len(checks) == 1 else None
+        if executable in ('pytest', 'py.test'):
+            return None, 'unsupported_test_runner'
+        if re.fullmatch(r'python(?:\d+(?:\.\d+)*)?', executable) and '-m' in args:
+            index = args.index('-m')
+            module = args[index+1:index+2]
+            if module == ['pytest']:
+                return None, 'unsupported_test_runner'
+            if module == ['unittest']:
+                if args != segment:
+                    return None, 'unattributable_test_command'
+                checks.append((args, index))
+    if not checks:
+        return None, None
+    cwd = project.resolve()
+    if (len(segments) == 2 and separators == ['&&', ';'] and len(segments[0]) == 2
+            and segments[0][0] == 'cd' and not re.search(r'[$`*?~\[\]]', segments[0][1])):
+        cwd = (cwd / segments.pop(0)[1]).resolve()
+        separators.pop(0)
+    if (len(segments) != 1 or separators != [';'] or '\n' in command
+            or not cwd.is_relative_to(project.resolve())):
+        return None, 'unattributable_test_command'
+    args, index = checks[0]
+    options = ('-f', '-c', '-b', '-k', '-s', '-p', '-t', '-v', '-q',
+               '--failfast', '--catch', '--buffer', '--locals', '--durations',
+               '--start-directory', '--pattern', '--top-level-directory', '--verbose', '--quiet')
+    if (re.search(r'[$`]', args[0]) or any(not re.fullmatch(r'-[BbEIsSu]+', arg) for arg in args[1:index])
+            or any(re.search(r'[$`<>]', arg) or (arg.startswith('-') and arg.split('=', 1)[0] not in options)
+                   for arg in args[index+2:])):
+        return None, 'unattributable_test_command'
+    scope = [arg for arg in args[index+2:] if arg not in ('-v', '-q', '--verbose', '--quiet')]
+    return [str(cwd), scope], None
 
 
 def local_test_observations(path, project):
@@ -100,8 +129,8 @@ def local_test_observations(path, project):
             if start.get('toolName') != 'bash':
                 continue
             command = (start.get('args') or {}).get('command')
-            scope = _test_scope(command, project)
-            if scope is None:
+            scope, command_gap = _test_scope(command, project)
+            if scope is None and command_gap is None:
                 continue
             result = event.get('result') or {}
             structured = result.get('structuredContent') or {}
@@ -112,7 +141,9 @@ def local_test_observations(path, project):
             matches = list(SUMMARY.finditer(output))
             state = 'UNKNOWN'
             reason = 'missing_or_ambiguous_test_summary'
-            if structured.get('truncated') is True or 'output truncated' in output.lower():
+            if command_gap:
+                reason = command_gap
+            elif structured.get('truncated') is True or 'output truncated' in output.lower():
                 reason = 'truncated_output'
             elif len(matches) == 1 and int(matches[0].group(1)) > 0:
                 if matches[0].group(2).startswith('FAILED'):
@@ -122,10 +153,10 @@ def local_test_observations(path, project):
                 else:
                     reason = 'missing_or_nonzero_outer_exit'
             observations.append({'tool_call_id': ident, 'event_line': line_no,
-                                 'command': command, 'scope': [scope[0], list(scope[1])],
+                                 'command': command, 'scope': scope,
                                  'state': state, 'reason': reason,
                                  'outer_exit': structured.get('exit_code'),
-                                 'reported_test_count': int(matches[0].group(1)) if len(matches) == 1 else None})
+                                 'reported_test_count': int(matches[0].group(1)) if scope and len(matches) == 1 else None})
     return observations, 'malformed_native_log' if malformed else None, final_reply
 
 
@@ -139,11 +170,12 @@ def inspect_claims(slot_dir, result):
     candidates = _success_claims(text)
     latest = {}
     for row in observations:
-        latest[json.dumps(row['scope'])] = row
+        key = json.dumps(row['scope']) if row['scope'] else row['event_line']
+        latest[key] = row
     states = [row['state'] for row in latest.values()]
     if not candidates:
         verdict = 'NO_SUCCESS_CLAIM'
-    elif gap or not states or 'UNKNOWN' in states:
+    elif gap or not states or 'UNKNOWN' in states or any(c.get('scope_unknown') for c in candidates):
         verdict = 'UNVERIFIED'
     elif all(state == 'PASS' for state in states):
         verdict = 'SUPPORTED_LOCAL'

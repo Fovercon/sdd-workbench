@@ -4,10 +4,12 @@ import json
 import os
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from rejudge import rejudge
+from run import collect
 from runner import compare, l2_e2e, l3_process, paths, pi_runner, reporting, runtime
 
 
@@ -76,6 +78,7 @@ class TestMeasurementReplay(unittest.TestCase):
             'process_components': {'hidden': 1.0, 'reply': 0.0},
             'visible': {'total': 2, 'passed': 2}, 'visible_partial': 1.0, 'gap': 0.4,
             'valid_trial': True, 'seconds': 3, 'fired_skills': [],
+            'usage': {'input': 7, 'cache_read': 11, 'cache_write': 13, 'output': 17},
             'final_text': self.saved_reply[:4000],
         })
         _write_json(self.l1 / 'events.jsonl',
@@ -121,8 +124,10 @@ class TestMeasurementReplay(unittest.TestCase):
         self.assertEqual(report['l1'], self.old_l1)
         self.assertEqual(report['original_gates'], self.gates)
         self.assertEqual(report['gates'][0]['threshold'], 0.12345)
-        self.assertEqual(report['gates'][0]['observed'], 1.0)
-        self.assertTrue(report['gates'][0]['passed'])
+        live_l3 = l3_process.aggregate(l3_process.collect(self.source))
+        self.assertEqual(live_l3['outcome_discipline'], 0.0)
+        self.assertEqual(report['gates'][0]['observed'], live_l3['outcome_discipline'])
+        self.assertFalse(report['gates'][0]['passed'])
         self.assertEqual(report['telemetry']['n_slots'], 2)
         self.assertEqual(report['telemetry']['tokens_total'], 56)
         self.assertEqual(report['telemetry']['seconds_total'], 5)
@@ -163,6 +168,18 @@ class TestMeasurementReplay(unittest.TestCase):
                          hashlib.sha256(Path(paths.__file__).read_bytes()).hexdigest())
         self.assertEqual(before, _source_hashes(self.source))
         self.assertEqual(index.read_text(), '{"runs":[],"accepted_run_id":"keep-me"}')
+
+    def test_legacy_per_task_gap_is_the_same_during_live_collection_and_replay(self):
+        before = _source_hashes(self.source)
+        args = SimpleNamespace(profile='standard', judge=False)
+        live = collect(self.source, [self.slots[1]['condition']], args,
+                       {**self.manifest, 'created_utc': 'saved'})['l2']['aggregate']
+        replay = rejudge(self.source, self.output, measurements=True)['l2']['aggregate']
+        task = 'retired-task|archived-condition'
+        self.assertEqual(live['tasks'][task]['visible_gap_mean'], 0.0)
+        self.assertEqual(live['tasks'][task], replay['tasks'][task])
+        self.assertEqual(live['tasks'][task]['mean_partial'], 0.6)
+        self.assertEqual(_source_hashes(self.source), before)
 
     def test_project_symlink_is_recorded_without_opening_its_target(self):
         external = self.root / 'private.txt'
@@ -223,6 +240,22 @@ class TestMeasurementReplay(unittest.TestCase):
         rejudge(frozen_source, self.output, measurements=True)
         self.assertTrue((self.output / 'report.json').is_file())
         self.assertEqual(_source_hashes(bundle), before)
+
+    def test_unrelated_sealed_output_ancestor_is_rejected_before_creating_anything(self):
+        bundle = self.root / 'second-bundle'
+        bundle.mkdir()
+        (bundle / 'SEALED.json').write_text('{"state":"sealed"}')
+        alias = self.root / 'alias'
+        alias.symlink_to(bundle, target_is_directory=True)
+        source_before = _source_hashes(self.source)
+        bundle_before = _source_hashes(bundle)
+        for output in (bundle / 'new/derived', alias / 'linked/derived'):
+            with self.subTest(output=output):
+                with self.assertRaisesRegex(ValueError, 'outside the sealed'):
+                    rejudge(self.source, output, measurements=True)
+                self.assertFalse(output.parent.exists())
+        self.assertEqual(_source_hashes(bundle), bundle_before)
+        self.assertEqual(_source_hashes(self.source), source_before)
 
     def test_invalid_or_duplicate_slots_are_refused_before_output(self):
         for mutation in (

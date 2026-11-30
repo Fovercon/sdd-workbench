@@ -86,6 +86,44 @@ class TestMeasurementCosts(unittest.TestCase):
         self.assertEqual(metrics.get('product_mean_partial'), 1)
         self.assertEqual(metrics.get('process_mean_partial'), 0.6)
 
+    def test_elapsed_time_mean_and_ratio_require_complete_coverage(self):
+        for unknown in (None, float('nan'), float('inf'), -1, True, '2'):
+            with self.subTest(unknown=unknown):
+                try:
+                    aggregate = self.aggregate([slot('baseline'), {**slot('full', 3), 'seconds': unknown},
+                                                {**slot('full', 2), 'trial': 't2'}])
+                except (TypeError, ValueError) as exc:
+                    self.fail(f'Invalid elapsed time must leave coverage incomplete: {exc}')
+                full = aggregate['conditions']['full']
+                self.assertIsNone(full.get('seconds_mean'))
+                self.assertIsNone(full.get('seconds_total'))
+                self.assertEqual(full.get('seconds_complete_runs'), 1)
+                self.assertEqual(full.get('seconds_reported_subtotal'), 4.0)
+                self.assertIsNone(aggregate['full_vs_baseline']['seconds_ratio'])
+
+    def test_zero_elapsed_time_is_known_and_no_observations_stay_unknown(self):
+        no_time = {**slot('full'), 'seconds': None}
+        full = self.aggregate([no_time])['conditions']['full']
+        self.assertIsNone(full.get('seconds_mean'))
+        self.assertIsNone(full.get('seconds_reported_subtotal'))
+        self.assertEqual(full.get('seconds_complete_runs'), 0)
+        zero = {**slot('full'), 'seconds': 0}
+        aggregate = self.aggregate([slot('baseline'), zero, {**slot('full', 2), 'trial': 't2'}])
+        full = aggregate['conditions']['full']
+        self.assertEqual(full.get('seconds_mean'), 2.0)
+        self.assertEqual(full.get('seconds_reported_subtotal'), 4.0)
+        self.assertEqual(full.get('seconds_complete_runs'), 2)
+        self.assertEqual(aggregate['full_vs_baseline']['seconds_ratio'], 1.0)
+
+    def test_cost_panel_displays_elapsed_coverage_and_partial_subtotal(self):
+        aggregate = self.aggregate([slot('baseline'), slot('full', 2),
+                                    {**slot('full', 3), 'trial': 't2', 'seconds': None}])
+        text = reporting.render_markdown({'run_id': 'offline', 'l2': {'aggregate': aggregate}})
+        self.assertIn('耗时完整槽', text)
+        self.assertIn('| full | 5 | — | 0.02500000 | 1/2 |', text)
+        self.assertIn('已报告耗时小计 4 秒', text)
+        self.assertIn('耗时比 —', text)
+
     def test_primary_report_contains_interpretable_cost_panel(self):
         aggregate = self.aggregate([slot('baseline'), slot('full', 4)])
         text = reporting.render_markdown({'run_id': 'offline', 'l2': {'aggregate': aggregate}})

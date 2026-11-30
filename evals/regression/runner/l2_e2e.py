@@ -315,6 +315,7 @@ def aggregate(results, conditions):
     """Condition-level and per-task metrics; every rate carries its raw counts."""
     by_cond, by_task = {}, {}
     for res in results:
+        res = separate_scores(res)
         cond = res['condition']
         by_cond.setdefault(cond, []).append(res)
         by_task.setdefault((res['task'], cond), []).append(res)
@@ -338,8 +339,6 @@ def aggregate(results, conditions):
             'tokens_mean': round(sum(tokens) / len(tokens), 1) if complete_usage else None,
             'input_mean': round(sum(inputs) / len(inputs), 1) if complete_usage else None,
             'usage_complete_runs': sum(bool(r['usage'].get('complete', True)) for r in items),
-            'seconds_mean': (round(sum(r['seconds'] for r in items if r['seconds']) /
-                                   max(1, sum(1 for r in items if r['seconds'])), 1)),
             'invocation_rate': round(sum(1 for r in items if r['fired_skills']) / len(items), 4),
         }
         metrics['conditions'][cond].update(cost_details(items))
@@ -419,6 +418,12 @@ def cost_details(items):
 
     usages = [row.get('usage') or {} for row in items]
     result = {}
+    seconds = [r['seconds'] for r in items if number(r.get('seconds'))]
+    result['seconds_complete_runs'] = len(seconds)
+    result['seconds_reported_subtotal'] = math.fsum(seconds) if seconds else None
+    seconds_complete = len(seconds) == len(items)
+    result['seconds_total'] = result['seconds_reported_subtotal'] if seconds_complete else None
+    result['seconds_mean'] = round(sum(seconds) / len(items), 1) if seconds_complete else None
     requests = [u.get('request_attempts') for u in usages]
     request_coverage = sum(type(n) is int and n >= 0 for n in requests)
     result['request_complete_runs'] = request_coverage

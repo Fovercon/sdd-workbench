@@ -155,6 +155,7 @@ def parse(path):
     sdk_records = []
     sdk_unclassified_events = 0
     last_native_usage_missing = False
+    retry_error_available = False
 
     def observe_message(message, line_no):
         nonlocal unclassified_usage_events
@@ -193,6 +194,10 @@ def parse(path):
             native['retry_events'].append({'event_line': line_no, 'type': etype,
                                            **{k: event[k] for k in ('attempt', 'maxAttempts', 'success')
                                               if k in event}})
+            if etype == 'auto_retry_start':
+                if not retry_error_available:
+                    sdk_unclassified_events += 1
+                retry_error_available = False
         if etype in ('error', 'aborted'):
             native['status'] = 'error'
             native['last_stop_reason'] = etype
@@ -212,7 +217,8 @@ def parse(path):
                 if not isinstance(one, dict):
                     one = event.get('usage')
                 last_native_usage_missing = not isinstance(one, dict)
-                sdk_records.append((_sdk_price(one), _unknown_error_usage(message)))
+                retry_error_available = _unknown_error_usage(message)
+                sdk_records.append((_sdk_price(one), retry_error_available))
             counted = _handle_message_end(event, usage, assistant_texts, calls)
             if counted is True:
                 turn_usage_events += 1
@@ -253,6 +259,10 @@ def parse(path):
                     unclassified_usage_events += 1
                     legacy_usage = True
                     sdk_records.append((_sdk_price(one), False))
+                elif (not turn_message_events and isinstance(event.get('message'), dict)
+                      and event['message'].get('role') == 'assistant'):
+                    legacy_usage = True
+                    sdk_records.append((None, False))
                 unclassified_usage_events += missing_message_usage
                 turn_usage_events, missing_message_usage = 0, 0
                 turn_message_events = 0

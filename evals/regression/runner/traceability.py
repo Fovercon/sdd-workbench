@@ -2,6 +2,7 @@
 from collections import Counter, defaultdict, deque
 from functools import lru_cache
 import hashlib
+from html.parser import HTMLParser
 import json
 import os
 from pathlib import Path, PureWindowsPath
@@ -43,8 +44,8 @@ def continue_containers(line, containers):
     return line, len(containers)
 
 
-def inline_prose(line):
-    """Hide code brackets without changing source offsets or label identity."""
+def inline_prose(line, *, hide_code=False):
+    """Mask code spans or just their brackets, preserving source offsets."""
     runs = list(re.finditer(r'`+', line))
     next_equal, last = {}, {}
     for index in reversed(range(len(runs))):
@@ -62,13 +63,15 @@ def inline_prose(line):
         if (start - before) % 2:
             continue
         end = runs[next_equal[index]].end()
-        parts.extend((line[cursor:start], line[start:end].replace('[', '\x00').replace(']', '\x00')))
+        span = line[start:end]
+        masked = re.sub(r'[^\n]', ' ', span) if hide_code else span.replace('[', '\x00').replace(']', '\x00')
+        parts.extend((line[cursor:start], masked))
         cursor = end
     return ''.join(parts) + line[cursor:]
 
 
 
-def visible_markdown_lines(text):
+def visible_markdown_lines(text, *, skip_quotes=False):
     opened_fence = None
     comment = False
     containers = []
@@ -120,17 +123,18 @@ def visible_markdown_lines(text):
 
         heading = HEADING.match(line)
         paragraph = bool(line.strip()) and not heading and not THEMATIC.fullmatch(line) and not DEFINITION.fullmatch(line)
-        yield i + 1, line
+        if not skip_quotes or None not in containers:
+            yield i + 1, line
 
 
-def _inline_lines(text):
+def inline_markdown_lines(text, *, hide_code=False, skip_quotes=False):
     # Code spans can cross newlines in the same paragraph in the frozen artifacts.
     def emit(block):
-        prose = inline_prose('\n'.join(line for _, line in block)).split('\n')
+        prose = inline_prose('\n'.join(line for _, line in block), hide_code=hide_code).split('\n')
         return ((number, line, visible) for (number, line), visible in zip(block, prose))
 
     block = []
-    for number, line in visible_markdown_lines(text):
+    for number, line in visible_markdown_lines(text, skip_quotes=skip_quotes):
         if block and (number != block[-1][0] + 1 or not line.strip() or HEADING.match(line)):
             yield from emit(block)
             block.clear()
@@ -141,11 +145,25 @@ def _inline_lines(text):
     yield from emit(block)
 
 
+class _HtmlAnchors(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.anchors = Counter()
+        self.complete = True
+
+    def handle_starttag(self, tag, attrs):
+        self.anchors.update({value for name, value in attrs
+                             if value and (name == 'id' or (tag == 'a' and name == 'name'))})
+
+    def unknown_decl(self, data):
+        self.complete = False
+
+
 def _markdown(text):
     anchors, definitions, links = set(), {}, []
     duplicates = set()
     previous = None
-    for number, line, prose in _inline_lines(text):
+    for number, line, prose in inline_markdown_lines(text):
         heading = HEADING.match(line)
         title = heading[1] if heading else None
         if previous and previous[0] == number - 1 and re.fullmatch(r' {0,3}(?:=+|-+)[ \t]*', line):
@@ -174,9 +192,20 @@ def _markdown(text):
             else:
                 key = ' '.join((ref or label).casefold().split())
                 links.append((number, label, 'definition', key))
+    html_complete = True
+    if '<' in text:
+        html = _HtmlAnchors()
+        try:
+            html.feed('\n'.join(prose for _, _, prose in inline_markdown_lines(text, hide_code=True)))
+            html.close()
+        except (AssertionError, ValueError):
+            html.complete = False
+        html_complete = html.complete
+        duplicates.update(value for value, count in html.anchors.items() if count > 1 or value in anchors)
+        anchors.update(html.anchors)
     return anchors, [(number, label, 'direct', definitions[target]) if kind == 'definition'
                      else (number, label, kind, target) for number, label, kind, target in links
-                     if kind != 'definition' or target in definitions], duplicates
+                     if kind != 'definition' or target in definitions], duplicates, html_complete
 
 
 ROLE_NAMES = {'spec': ('spec', 'specification', 'requirements', '需求规格', '需求契约'),
@@ -537,7 +566,7 @@ def inspect_trace(project, *, artifact_paths=None, starter_hashes=None):
                         else:
                             queue.append(name)
                             if anchor and anchor not in parsed(name)[0]:
-                                state = 'MISSING_ANCHOR'
+                                state = 'MISSING_ANCHOR' if parsed(name)[3] else 'UNSUPPORTED_ANCHOR'
                             elif anchor.startswith('sdd-check-') and anchor in parsed(name)[2]:
                                 state = 'AMBIGUOUS_ANCHOR'
                     elif anchor:

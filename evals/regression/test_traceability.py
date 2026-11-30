@@ -59,6 +59,30 @@ class TraceabilityTests(unittest.TestCase):
                          ['LINK_OK', 'MISSING_ANCHOR', 'UNSUPPORTED_ANCHOR', 'LINK_OK'])
         self.assertEqual(result['saved_observations']['state'], 'UNKNOWN')
 
+    def test_html_anchors_resolve_and_code_and_script_examples_do_not(self):
+        self.put('docs/spec.md', '<a id="contract-v1"></a>\n'
+                 "<a name='Legacy'></a>\n"
+                 '<div id="contract&amp;limits"></div>\n\n'
+                 '[Jump](#contract-v1) [Legacy](#Legacy) [Limits](#contract%26limits)\n\n'
+                 '`<a id="inline"></a>` and `<a\nid="multiline"></a>`\n\n'
+                 '```html\n<a id="fenced"></a>\n```\n\n'
+                 '<script>let example = \'<a id="script"></a>\';</script>\n\n'
+                 '[inline](#inline) [multi](#multiline) [fenced](#fenced) [script](#script)')
+        rows = self.inspect()['markdown_references']['links']
+        self.assertEqual([row['state'] for row in rows], ['LINK_OK'] * 3 + ['MISSING_ANCHOR'] * 4)
+        self.put('docs/spec.md', '<a id="contract-v1"></a>\n[Jump](#contract-v1)')
+        self.assertEqual(self.inspect()['markdown_references']['state'], 'RESOLVED')
+
+    def test_unsupported_embedded_html_does_not_crash_the_anchor_check(self):
+        self.put('docs/spec.md', '<![example[unknown markup]]>\n<a id="contract-v1"></a>\n'
+                 '[Unknown](#other) [Known](#contract-v1)')
+        try:
+            refs = self.inspect()['markdown_references']
+        except (AssertionError, ValueError) as exc:
+            self.fail(f'Unsupported markup must leave the reference unknown: {exc}')
+        self.assertEqual(refs['state'], 'UNKNOWN')
+        self.assertEqual(refs['links'][0]['state'], 'UNSUPPORTED_ANCHOR')
+
     def test_hide_code_examples_but_keep_real_code_formatted_labels(self):
         self.put('docs/spec.md', '~~~md\n[fake](one)\n~~~\n\n    [fake](two)\n\n'
                  '`[fake](three)` [`real`](other.md)\n[ref][named]\n[named]: other.md')

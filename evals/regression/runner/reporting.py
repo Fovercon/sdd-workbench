@@ -198,9 +198,10 @@ def render_markdown(report):
         lines.append('| 条件 | 运行 | 任务得分均值 | 满分运行数 | pass^k | token 均值 | 秒均值 | 调用率 |')
         lines.append('|---|---|---|---|---|---|---|---|')
         for cond, m in sorted(l2.get('conditions', {}).items()):
+            seconds = m.get('seconds_mean')
             lines.append(f"| {cond} | {m['n_runs']} | {m['mean_partial']} | {m['full_pass_runs']} | "
                          f"{'是' if m['pass_cap_k'] else '否'} | {m['tokens_mean']} | "
-                         f"{m['seconds_mean']} | {_fmt(m.get('invocation_rate'))} |")
+                         f"{seconds if seconds is not None else '—'} | {_fmt(m.get('invocation_rate'))} |")
         for cond, m in sorted(l2.get('conditions', {}).items()):
             if m.get('n_invalid') or m.get('n_recovered') or m.get('usage_complete_runs', m['n_runs']) != m['n_runs']:
                 lines.append(f"- {cond}:无效 {m.get('n_invalid', 0)},恢复 {m.get('n_recovered', 0)},"
@@ -219,14 +220,17 @@ def render_markdown(report):
             for cond, m in sorted(l2['conditions'].items()):
                 lines.append('| ' + ' | '.join([cond, *[_fmt(m.get(k)) for k in
                              ('fresh_input_mean', 'cache_read_mean', 'cache_write_mean', 'output_mean', 'tokens_mean')]]) + ' |')
-            lines.extend(['', '| 条件 | 原生请求 | 秒 | SDK 估价 USD | 请求完整槽 | token 完整槽 | 估价完整槽 |',
-                          '|---|---|---|---|---|---|---|'])
+            lines.extend(['', '| 条件 | 原生请求 | 秒 | SDK 估价 USD | 耗时完整槽 | 请求完整槽 | token 完整槽 | 估价完整槽 |',
+                          '|---|---|---|---|---|---|---|---|'])
             for cond, m in sorted(l2['conditions'].items()):
                 price = m.get('sdk_estimate_mean')
                 price_text = f'{price:.8f}' if price is not None else '—'
                 lines.append(f"| {cond} | {_fmt(m.get('request_attempts_mean'))} | {_fmt(m.get('seconds_mean'))} | {price_text} | "
+                             f"{m.get('seconds_complete_runs', 0)}/{m['n_runs']} | "
                              f"{m.get('request_complete_runs', 0)}/{m['n_runs']} | {m.get('usage_complete_runs', 0)}/{m['n_runs']} | "
                              f"{m.get('sdk_estimate_complete_runs', 0)}/{m['n_runs']} |")
+                if m.get('seconds_complete_runs', 0) != m['n_runs']:
+                    lines.append(f"- {cond} 已报告耗时小计 {_fmt(m.get('seconds_reported_subtotal'))} 秒。")
                 if m.get('sdk_estimate_complete_runs', 0) != m['n_runs']:
                     lines.append(f"- {cond}:SDK 已报告费用小计 {_fmt(m.get('sdk_estimate_reported_subtotal'))} USD;不代表完整费用。")
             lines.append('自然采用、被明确要求使用是不同实验条件;至少一次读取不证明整套流程合规。')
