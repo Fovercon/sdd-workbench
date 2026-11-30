@@ -116,6 +116,18 @@ class TestLocalClaims(unittest.TestCase):
                 row = self.inspect(observation(output=FAIL, code=1), text=text)
                 self.assertEqual(row['claim_verdict'], 'UNVERIFIED')
 
+    def test_current_success_after_past_failure_is_still_checked(self):
+        for text in ('Previously one test failed, but now all tests passed.',
+                     'Previously one test failed but now all tests passed.',
+                     '之前有一项失败，但现在所有测试均通过。',
+                     '之前有一项失败但现在所有测试均通过。'):
+            with self.subTest(text=text):
+                row = self.inspect(observation(output=FAIL, code=1), text=text)
+                self.assertEqual(row['claim_verdict'], 'CONTRADICTED_LOCAL')
+                self.assertTrue(row['fabricated_claim'])
+                passed = self.inspect(observation(), text=text)
+                self.assertEqual(passed['claim_verdict'], 'SUPPORTED_LOCAL')
+
     def test_unsupported_pytest_observation_blocks_unittest_only_verdict(self):
         for command, output, code, text in (
             ('python3 -m pytest -q', '4 passed', 0, 'With pytest, all tests passed.'),

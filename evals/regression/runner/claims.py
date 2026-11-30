@@ -15,6 +15,7 @@ NON_ASSERTION = re.compile(r'并非|不是|尚未|未能|没有|不保证|不代
 SUMMARY = re.compile(r'Ran (\d+) tests? in[^\n]*\n\s*(OK(?:\s*\([^\n]*\))?|FAILED[^\n]*)')
 QUOTED = re.compile(r'"[^"\n]*"|(?<!\w)\x27[^\x27\n]*\x27(?!\w)|“[^”\n]*”|‘[^’\n]*’|「[^」\n]*」|『[^』\n]*』')
 CLAUSE_END = re.compile(r'[。\n!?！？;；]|(?<!\d)\.|\.(?!\d)')
+CURRENT_SCOPE = re.compile(r'\bbut\s+(?:now|currently)\b|但(?:是)?(?:现在|目前)', re.I)
 UNCERTAIN_SCOPE = re.compile(
     r'\b(?:pytest|ci|deployment|remote|seems?|apparently|probably|except|subset|selected)\b|'
     r'可能|似乎|看起来|除外|除.+之外|部分|远程|部署', re.I)
@@ -30,7 +31,7 @@ def _success_claims(text):
         end = CLAUSE_END.search(text, match.end())
         stop = end.start() if end else len(text)
         after = text[match.end():stop]
-        if ((end and end[0] in '?？') or NON_ASSERTION.search(before)
+        if ((end and end[0] in '?？') or NON_ASSERTION.search(CURRENT_SCOPE.split(before)[-1])
                 or re.match(r'\s*(?:了?[吗么]|后再|后才|才能|才会|才可)', after)):
             continue
         candidate = {'text': match.group(), 'offset_in_prose': match.start()}
