@@ -231,7 +231,7 @@ def separate_scores(result):
 def adjudicate(dest, condition, task):
     project = dest / 'project'
     has_hidden = (Path(task['root']) / 'hidden' / 'tests').is_dir()
-    hidden = (_run_test_dir(_hidden_dir(dest), project) if has_hidden
+    hidden = (_run_test_dir(Path(task['root']) / 'hidden' / 'tests', project) if has_hidden
               else {'total': 0, 'passed': 0, 'failures': 0, 'errors': 0, 'skipped': 0,
                     'detail': []})
     visible_files = _visible_test_files(project, dest / 'starter-manifest.json')
@@ -269,11 +269,6 @@ def adjudicate(dest, condition, task):
     (dest / 'result.json').write_text(json.dumps(result, ensure_ascii=False, indent=2),
                                       encoding='utf-8')
     return result
-
-
-def _hidden_dir(dest):
-    task_id = dest.parent.parent.name
-    return CORPUS / 'tasks' / task_id / 'hidden' / 'tests'
 
 
 def execute_slot(slot, run_dir, runtime_full, executable='pi'):

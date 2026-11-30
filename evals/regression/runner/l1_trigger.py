@@ -87,7 +87,7 @@ def prepare(case, run_dir, timeout):
         project.mkdir()
         (project / 'README.md').write_text('# 空仓库\n本项目尚未初始化任何内容。\n', encoding='utf-8')
     else:
-        shutil.copytree(CORPUS / 'l1' / 'fixtures' / fixture, project)
+        shutil.copytree(Path(case.get('fixture_root') or CORPUS / 'l1' / 'fixtures' / fixture), project)
     (dest / 'prompt.txt').write_text(case['prompt'], encoding='utf-8')
     (dest / 'slot-meta.json').write_text(json.dumps(
         {'id': case['id'], 'category': case['category'], 'timeout': timeout},

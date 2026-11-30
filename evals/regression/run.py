@@ -18,7 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from runner import compare, l1_trigger, l2_e2e, l3_process, pi_runner
+from runner import compare, l1_trigger, l2_e2e, l3_process, pi_runner, protocol
 from runner import reporting as report_mod
 from runner import runtime as runtime_mod
 from runner.paths import runs_root, suite_skills
@@ -73,32 +73,51 @@ def make_worker(slots, run_dir, runtime_full, executable):
 def collect(run_dir, conditions, args, manifest):
     report = {'run_id': manifest['run_id'], 'created_utc': manifest['created_utc'], 'measurement_schema': 2,
               'profile': args.profile, 'manifest': manifest}
-    l1_results = [json.loads(p.read_text(encoding='utf-8'))
-                  for p in sorted(Path(run_dir).glob('l1/*/result.json'))]
+    slots_path = Path(run_dir) / 'slots.json'
+    saved_slots = json.loads(slots_path.read_text(encoding='utf-8'))['slots'] if slots_path.is_file() else []
+    coverage, l1_results, l2_results = protocol.collect_results(run_dir, saved_slots)
+    report['coverage'] = coverage
+    report['model_evidence'] = protocol.observed_models(run_dir, saved_slots)
+    contract = manifest.get('experiment')
+    report['experiment'] = contract
+    report['protocol_verification'] = {'state': 'UNKNOWN', 'reasons': ['No frozen experiment contract']}
+    if contract:
+        try:
+            protocol.verify(run_dir, contract, saved_slots)
+            if manifest.get('snapshot_hash') and runtime_mod.snapshot_hash(Path(run_dir) / 'runtime-full')['total'] != manifest['snapshot_hash']:
+                raise ValueError('Frozen runtime changed')
+            report['protocol_verification'] = {'state': 'VERIFIED', 'reasons': []}
+        except ValueError as exc:
+            report['protocol_verification'] = {'state': 'MISMATCH', 'reasons': [str(exc)]}
     report['l1'] = ({'aggregate': l1_trigger.aggregate(l1_results), 'n_cases': len(l1_results)}
                     if l1_results else None)
-    l2_results = [json.loads(p.read_text(encoding='utf-8'))
-                  for p in sorted(Path(run_dir).glob('l2/*/*/t*/result.json'))]
     l2_agg = l2_e2e.aggregate(l2_results, conditions) if l2_results else {}
     report['l2'] = {'aggregate': l2_agg} if l2_results else None
-    checks = l3_process.collect(run_dir)
+    checks = [l3_process.inspect_slot(Path(run_dir) / 'l2' / row['task'] / row['condition'] / row['trial'], row)
+              for row in l2_results]
     report['l3'] = {'aggregate': l3_process.aggregate(checks)} if checks else None
     if args.judge and l2_results:
         report['l3']['judge'] = l3_process.judge(run_dir, l2_e2e.load_tasks(),
                                                  executable=args.executable)
     metrics = compare.metric_layers(report)
-    report['gates'] = compare.evaluate_gates(metrics)
+    if not coverage['layers']['l1']['complete']:
+        metrics['l1'] = None
+    if not coverage['layers']['l2']['complete']:
+        metrics['l2'] = metrics['l3'] = None
+    if report['protocol_verification']['state'] != 'VERIFIED':
+        metrics = {}
+    report['gates'] = compare.evaluate_gates(metrics, contract.get('gates') if contract else None)
     return report
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--profile', choices=sorted(PROFILES), default='standard')
-    parser.add_argument('--suite-ref', default='HEAD')
-    parser.add_argument('--layer', choices=['l1', 'l2', 'l3', 'all'], default='all')
+    parser.add_argument('--profile', choices=sorted(PROFILES))
+    parser.add_argument('--suite-ref')
+    parser.add_argument('--layer', choices=['l1', 'l2', 'l3', 'all'])
     parser.add_argument('--ablate', action='append', metavar='SKILL',
                         help='附加 leave-one-out 条件,如 --ablate sdd-plan-slices')
-    parser.add_argument('--max-parallel', type=int, default=3)
+    parser.add_argument('--max-parallel', type=int)
     parser.add_argument('--executable', default='pi')
     parser.add_argument('--judge', action='store_true', help='L3 附加单裁判 LLM 打分')
     parser.add_argument('--retry-errors', action='store_true',
@@ -107,7 +126,9 @@ def main():
     parser.add_argument('--probe', action='store_true')
     parser.add_argument('--run-dir', help='重入既有运行目录(配合 --layer l3/报告重生成)')
     parser.add_argument('--accept', metavar='RUN_ID', help='将运行标记为验收基线(显式人工动作)')
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.layer == 'l3':
+        parser.error('Offline L3 uses rejudge.py SOURCE --measurements --output FRESH_OUTPUT; no in-place collection')
 
     if args.accept:
         report_mod.accept(args.accept)
@@ -116,13 +137,39 @@ def main():
 
     if args.run_dir:
         run_dir = Path(args.run_dir)
+        protocol.ensure_mutable(run_dir)
         if not run_dir.is_dir():
             parser.error(f'run dir 不存在: {run_dir}')
         manifest = json.loads((run_dir / 'manifest.json').read_text(encoding='utf-8'))
+        if not manifest.get('experiment'):
+            parser.error('Legacy run has no frozen contract; use rejudge.py with a fresh output')
+        if args.probe or args.ablate or args.suite_ref:
+            parser.error('Resume uses the saved suite, conditions and slot plan')
+        if args.profile and args.profile != manifest['profile']:
+            parser.error('Resume profile differs from the saved profile')
+        if args.layer and args.layer != manifest['layer']:
+            parser.error('Resume layer differs from the saved plan')
+        if args.max_parallel and args.max_parallel != manifest['max_parallel']:
+            parser.error('Resume concurrency differs from the saved protocol')
+        args.profile = manifest['profile']
+        args.layer = manifest['layer']
+        args.max_parallel = manifest['max_parallel']
+        slots = Slots(run_dir / 'slots.json')
+        try:
+            protocol.verify(run_dir, manifest['experiment'], slots.all())
+        except ValueError as exc:
+            parser.error(str(exc))
+        conditions = list({slot['condition']['id']: slot['condition'] for slot in slots.all()
+                           if slot['kind'] == 'l2'}.values())
     else:
+        args.profile = args.profile or 'standard'
+        args.layer = args.layer or 'all'
+        args.max_parallel = args.max_parallel or 3
+        args.suite_ref = args.suite_ref or 'HEAD'
         run_id = (datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
                   + '-' + args.profile)
         run_dir = runs_root() / run_id
+        protocol.ensure_mutable(run_dir)
         if run_dir.exists():
             parser.error(f'运行目录已存在: {run_dir}')
         run_dir.mkdir(parents=True)
@@ -130,47 +177,51 @@ def main():
                                       else args.suite_ref) + '^{commit}')
         manifest = {'run_id': run_id,
                     'created_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                    'profile': args.profile, 'suite_ref': args.suite_ref,
-                    'revision': revision,
+                    'profile': args.profile, 'layer': args.layer, 'suite_ref': args.suite_ref,
+                    'revision': revision, 'max_parallel': args.max_parallel,
                     'dirty': bool(_git('status', '--porcelain')),
-                    'harness_argv': sys.argv[1:]}
-        (run_dir / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2),
-                                               encoding='utf-8')
+                    'provider_model': f'{pi_runner.PROVIDER}/{pi_runner.MODEL}',
+                    'harness_argv': list(argv) if argv is not None else sys.argv[1:]}
+        if args.probe:
+            (run_dir / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding='utf-8')
+            _probe(args, run_dir)
+            return
+        profile = PROFILES[args.profile]
+        tasks = l2_e2e.load_tasks()
+        extra_ablate = list(args.ablate or [])
+        if profile.get('loo'):
+            extra_ablate += list(suite_skills())
+        conditions = l2_e2e.load_conditions(extra_ablate=extra_ablate)
+        slots = Slots(run_dir / 'slots.json')
+        build_slots(slots, profile, tasks, conditions, layer=args.layer)
+        runtime_full = run_dir / 'runtime-full'
+        if any(s['kind'] == 'l1' or s['condition']['skills'] for s in slots.all()):
+            # Resolve floating refs once; a resume only consumes these bytes.
+            manifest['runtime_source'] = runtime_mod.freeze(
+                runtime_full, ref=None if args.suite_ref == 'worktree' else revision)
+            manifest['snapshot_hash'] = runtime_mod.snapshot_hash(runtime_full)['total']
+        manifest['experiment'] = protocol.freeze_inputs(run_dir, slots.all(), compare.load_gates())
+        slots._flush()
+        (run_dir / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding='utf-8')
 
-    if args.probe:
-        _probe(args, run_dir)
-        return
-
-    profile = PROFILES[args.profile]
-    tasks = l2_e2e.load_tasks()
-    extra_ablate = list(args.ablate or [])
-    if profile.get('loo') and not args.run_dir:
-        extra_ablate += list(suite_skills())
-    conditions = l2_e2e.load_conditions(extra_ablate=extra_ablate)
-    slots = Slots(run_dir / 'slots.json')
-    build_slots(slots, profile, tasks, conditions, layer=args.layer)
-    pending = slots.pending()
+    protocol.verify(run_dir, manifest['experiment'], slots.all())
+    runtime_full = run_dir / 'runtime-full'
+    if manifest.get('snapshot_hash'):
+        if not runtime_full.is_dir() or runtime_mod.snapshot_hash(runtime_full)['total'] != manifest['snapshot_hash']:
+            parser.error('Frozen runtime changed or is missing')
     print(f"运行目录:{run_dir}")
-    print(f"槽位:总 {len(slots.all())},待执行 {len(pending)}(L1={sum(1 for s in slots.all() if s['kind'] == 'l1')},"
-          f"L2={sum(1 for s in slots.all() if s['kind'] == 'l2')})")
+    print(f"槽位:总 {len(slots.all())},待执行 {len(slots.pending())}")
     if args.dry_run:
         for slot in slots.all():
             print(f"  {slot['id']}  {slot['status']}")
         return
-
-    runtime_full = run_dir / 'runtime-full'
-    needs_runtime = any(s['kind'] == 'l1' or s['condition']['skills'] for s in slots.all())
-    if needs_runtime:
-        if not runtime_full.exists():
-            info = runtime_mod.freeze(runtime_full,
-                                      ref=freeze_ref(manifest.get('suite_ref')
-                                                     if args.run_dir else args.suite_ref))
-            manifest['runtime_source'] = info
-        manifest['snapshot_hash'] = runtime_mod.snapshot_hash(runtime_full)['total']
-    manifest['pi_environment'] = pi_runner.environment(args.executable)
-    manifest['provider_model'] = f'{pi_runner.PROVIDER}/{pi_runner.MODEL}'
-    (run_dir / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2),
-                                           encoding='utf-8')
+    if not manifest.get('pi_environment'):
+        manifest['pi_environment'] = pi_runner.environment(args.executable)
+        (run_dir / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding='utf-8')
+    elif slots.pending():
+        observed = pi_runner.environment(args.executable)
+        if observed.get('pi_version') != manifest['pi_environment'].get('pi_version'):
+            parser.error('Pi version differs from the original execution environment')
 
     if args.retry_errors:
         errored = [s for s in slots.all() if s['status'] == 'error']
