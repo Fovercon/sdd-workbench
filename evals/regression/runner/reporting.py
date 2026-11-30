@@ -1,8 +1,11 @@
 """Run artifacts: report.json/report.md, run index and acceptance marking."""
 import json
+import hashlib
+import re
+import shutil
 from pathlib import Path
 
-from runner import compare
+from runner import compare, protocol
 from runner.paths import runs_root
 
 
@@ -40,15 +43,45 @@ def upsert_run(entry):
     save_index(index)
 
 
+def _run_path(run_id):
+    if not isinstance(run_id, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', run_id):
+        raise ValueError('Invalid run ID')
+    path = runs_root() / run_id
+    if path.is_symlink() or not path.resolve().is_relative_to(runs_root().resolve()):
+        raise ValueError('Run path escapes the archive')
+    return path
+
+
+def ensure_writable_run(run_dir):
+    protocol.ensure_mutable(run_dir)
+    accepted = load_index().get('accepted_run_id')
+    if accepted and Path(run_dir).resolve() == _run_path(accepted).resolve():
+        raise ValueError('Cannot overwrite the accepted run; use a fresh derived output')
+
+
 def accept(run_id):
-    run_dir = runs_root() / run_id
+    run_dir = _run_path(run_id)
     if not (run_dir / 'report.json').is_file():
         raise ValueError(f'{run_id} has no report.json; complete the run first')
+    data = (run_dir / 'report.json').read_bytes()
+    report = json.loads(data)
+    if (report.get('run_id') != run_id or 'measurement_review' in report
+            or report.get('profile', '').startswith('offline-')
+            or (report.get('coverage') or {}).get('complete') is not True
+            or (report.get('protocol_verification') or {}).get('state') != 'VERIFIED'
+            or (report.get('experiment') or {}).get('schema') != 1):
+        raise ValueError('Baseline needs a complete live report with a verified frozen protocol')
+    checksum = hashlib.sha256(data).hexdigest()
     index = load_index()
+    if (index.get('accepted_run_id') == run_id and index.get('accepted_report_sha256')
+            and index['accepted_report_sha256'] != checksum):
+        raise ValueError('Previously accepted report bytes changed; retain the original run ID')
     index['accepted_run_id'] = run_id
+    index['accepted_report_sha256'] = checksum
+    if not any(r['run_id'] == run_id for r in index['runs']):
+        index['runs'].append({'run_id': run_id, 'profile': report.get('profile'), 'status': 'complete'})
     for run in index['runs']:
-        if run['run_id'] == run_id:
-            run['accepted'] = True
+        run['accepted'] = run['run_id'] == run_id
     save_index(index)
     return index
 
@@ -58,10 +91,22 @@ def load_accepted_report(exclude_run_id=None):
     accepted = index.get('accepted_run_id')
     if not accepted or accepted == exclude_run_id:
         return None
-    path = runs_root() / accepted / 'report.json'
-    if path.exists():
-        return json.loads(path.read_text(encoding='utf-8'))
-    return None
+    path = _run_path(accepted) / 'report.json'
+    report = {'run_id': accepted}
+    if not path.is_file():
+        state = 'MISSING'
+    else:
+        data = path.read_bytes()
+        try:
+            report = json.loads(data)
+            if not isinstance(report, dict):
+                raise ValueError('report is not an object')
+            checksum = index.get('accepted_report_sha256')
+            state = 'UNPINNED' if not checksum else ('VERIFIED' if hashlib.sha256(data).hexdigest() == checksum else 'MISMATCH')
+        except ValueError:
+            report, state = {'run_id': accepted}, 'UNREADABLE'
+    report['baseline_integrity'] = {'state': state, 'expected_sha256': index.get('accepted_report_sha256')}
+    return report
 
 
 def optimization_hints(report):
@@ -315,6 +360,15 @@ def render_markdown(report):
 
 def write_report(run_dir, report):
     run_dir = Path(run_dir)
+    ensure_writable_run(run_dir)
+    existing = run_dir / 'report.json'
+    if existing.is_file():
+        history = run_dir / 'report-history' / hashlib.sha256(existing.read_bytes()).hexdigest()
+        history.mkdir(parents=True, exist_ok=True)
+        for name in ('report.json', 'report.md'):
+            original, saved = run_dir / name, history / name
+            if original.is_file() and not saved.exists():
+                shutil.copyfile(original, saved)
     (run_dir / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2),
                                          encoding='utf-8')
     (run_dir / 'report.md').write_text(render_markdown(report), encoding='utf-8')
@@ -322,12 +376,14 @@ def write_report(run_dir, report):
 
 
 def finalize(report, run_dir):
+    ensure_writable_run(run_dir)
     report['optimization_hints'] = optimization_hints(report)
     previous = load_accepted_report(exclude_run_id=report['run_id'])
     report['comparison'] = compare.diff_reports(report, previous)
     path = write_report(run_dir, report)
     upsert_run({'run_id': report['run_id'], 'created_utc': report.get('created_utc'),
-                'profile': report.get('profile'), 'status': 'complete',
+                'profile': report.get('profile'),
+                'status': 'complete' if (report.get('coverage') or {}).get('complete') else 'incomplete',
                 'suite_snapshot': (report.get('manifest') or {}).get('snapshot_hash'),
                 'accepted': False})
     return path

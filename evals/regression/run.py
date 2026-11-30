@@ -137,7 +137,7 @@ def main(argv=None):
 
     if args.run_dir:
         run_dir = Path(args.run_dir)
-        protocol.ensure_mutable(run_dir)
+        report_mod.ensure_writable_run(run_dir)
         if not run_dir.is_dir():
             parser.error(f'run dir 不存在: {run_dir}')
         manifest = json.loads((run_dir / 'manifest.json').read_text(encoding='utf-8'))
@@ -179,6 +179,7 @@ def main(argv=None):
                     'created_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
                     'profile': args.profile, 'layer': args.layer, 'suite_ref': args.suite_ref,
                     'revision': revision, 'max_parallel': args.max_parallel,
+                    'host_environment': {'python': sys.version.split()[0], 'platform': sys.platform},
                     'dirty': bool(_git('status', '--porcelain')),
                     'provider_model': f'{pi_runner.PROVIDER}/{pi_runner.MODEL}',
                     'harness_argv': list(argv) if argv is not None else sys.argv[1:]}
