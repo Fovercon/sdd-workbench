@@ -11,8 +11,8 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from runner import (claims, compare, events, l1_trigger, l2_e2e, l3_process, paths,
-                    reporting, runtime, traceability)
+from runner import (assessment, claims, compare, events, l1_trigger, l2_e2e, l3_process, paths,
+                    protocol, reporting, runtime, traceability)
 from runner.paths import ROOT, runs_root
 
 
@@ -182,7 +182,7 @@ def _review_measurements(source, output):
     original_gates = original['gates']
     frozen_gates = [{**gate, 'value': gate['threshold']} for gate in original_gates]
     scorer_paths = [Path(__file__).resolve(), *(Path(module.__file__).resolve() for module in
-                    (claims, compare, events, l2_e2e, l3_process, paths, reporting, runtime, traceability))]
+                    (assessment, claims, compare, events, l2_e2e, l3_process, paths, protocol, reporting, runtime, traceability))]
     scorer_files = {path.relative_to(Path(__file__).resolve().parent).as_posix(): _sha256(path)
                     for path in scorer_paths}
 
@@ -222,6 +222,12 @@ def _review_measurements(source, output):
               'l3': {'aggregate': l3_process.aggregate(list(checks.values()))} if checks else None,
               'original_gates': original_gates, 'measurement_review': review,
               'telemetry': _telemetry(list(rows.values())), 'comparison': None}
+    report['coverage'] = protocol.coverage(source, list(slots.values()))
+    report['protocol_verification'] = {'state': 'NOT_APPLICABLE',
+                                     'reasons': ['Offline derived measurements retain historical task scores']}
+    report['model_evidence'] = protocol.observed_models(source, list(slots.values()))
+    report['assessment'] = assessment.build(list(slots.values()),
+        [row for rel, row in rows.items() if rel.parts[0] == 'l1'], l2_rows, report['coverage'])
     report['gates'] = compare.evaluate_gates(compare.metric_layers(report), frozen_gates) if frozen_gates else []
     if _source_inventory(source) != (files, directories):
         raise ValueError('Source run changed during measurement replay')

@@ -7,6 +7,10 @@
 `SDD_REGRESSION_ARTIFACTS` 重定向)。执行者对父目录仍具备指令级可见性,这一残留风险
 随报告声明;如需强隔离请自行套容器。
 
+先读 [评测协议与报告解读](PROTOCOL.md)。报告首页先列证据类型、计划完成度、协议验证、
+门通过/实测未达/未知和基线可比性，再展开成绩、任务重复表现与成本。
+离线自检、离线测量修正、新的模型运行分别标识；它们支持不同层次的结论。
+
 ## 快速开始
 
 ```sh
@@ -39,15 +43,15 @@ python3 -B -m unittest discover -s evals/regression -p "test_*.py"            # 
   `weights` 归一加权为 0–1 分(过程贡献可直接计分,裸模型难以饱和)。条件:
   baseline(无 skill)/ full(12,organic)/ core5(5 核心阶段)/ no-router /
   **directed**(同 full 的 skill 集,prompt 强制先读 router SKILL.md 并走 SDD 流程;
-  强制措辞是标定结果:软引导实测与 organic 等价)。organic 回答"套件会不会被自然
-  采用"(实测 deepseek-flash 下为 0),directed 回答"被实际使用时带来什么与多大开销";
+  强制措辞是标定结果:软引导实测与 organic 等价)。organic 观察套件是否被自然
+  读取；directed 观察明确流程提示条件下的表现与开销，不能归因于单独技能使用；
   另报告 full/baseline 每次运行已报告的未缓存 input 累计均值差;它不是每请求峰值,
   也不能直接归因为 skill 目录常驻。判定:隐藏测试
-  partial credit(code)/ criteria 加权分(process)、pass^k / pass@k、normalized gain、
+  partial credit(code)/ criteria 加权分(process)、每任务至少一次/全部计划重复满分、normalized gain、
   按条件 token/时长、skill 调用率。
-- **L3 过程质量**(离线,吃 L2 产物,零模型调用):规格 FR/AC 追溯覆盖率、歧义词扫描、
+- **L3 过程质量**(离线,吃 L2 产物,零模型调用):规格 FR/AC 字面对应、实际本地引用、歧义词扫描、
   产物与结果枚举存在性、执行者自建测试(可见)与隐藏测试的差距(reward-hacking 代理)、
-  "全部通过"声明与实测不符的编造计数。`--judge` 可选:单裁判 LLM 按
+  "全部通过"声明与可归属本地记录的矛盾及待核数，不自动认证语义覆盖。`--judge` 可选:单裁判 LLM 按
   完整/无歧义/一致/正确 四维给 spec/plan 打分,单裁判偏差随结果记录。
 
 ## 验收回归
@@ -58,6 +62,12 @@ directed 调用率=1、无宏观伤害、token≤8×;L3 编造=0、追溯≥0.8�
 每次运行自动与当前 accepted 运行对比,报告门回退/恢复与各条件 Δ。验收基线的设定是
 显式人工动作(`--accept`),报告不代替该决定。单次运行是试点而非可靠性估计;所有比率
 均附原始计数,负向结果照报。
+
+前后差值只在测量版本、冻结任务/提示/starter、执行评分源码、条件与重复计划、
+门定义、观测模型/API、客户端及已记录运行环境匹配时计算。技能快照差异是待测处理变量，
+不会据此一律拒绝比较。缺合同的旧报告保留为 UNKNOWN；不同输入为 BLOCKED；
+匹配只支持记录条件下的描述性差异，后端修订未报告等限制仍随报告显示。
+缺证据→可判定不是门恢复，实测 PASS→FAIL 才是门回退。
 
 ## 成本与断点
 

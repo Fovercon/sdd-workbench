@@ -18,7 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from runner import compare, l1_trigger, l2_e2e, l3_process, pi_runner, protocol
+from runner import assessment, compare, l1_trigger, l2_e2e, l3_process, pi_runner, protocol
 from runner import reporting as report_mod
 from runner import runtime as runtime_mod
 from runner.paths import runs_root, suite_skills
@@ -107,6 +107,7 @@ def collect(run_dir, conditions, args, manifest):
     if report['protocol_verification']['state'] != 'VERIFIED':
         metrics = {}
     report['gates'] = compare.evaluate_gates(metrics, contract.get('gates') if contract else None)
+    report['assessment'] = assessment.build(saved_slots, l1_results, l2_results, coverage)
     return report
 
 
