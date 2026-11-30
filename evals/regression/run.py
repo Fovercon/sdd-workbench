@@ -71,7 +71,7 @@ def make_worker(slots, run_dir, runtime_full, executable):
 
 
 def collect(run_dir, conditions, args, manifest):
-    report = {'run_id': manifest['run_id'], 'created_utc': manifest['created_utc'],
+    report = {'run_id': manifest['run_id'], 'created_utc': manifest['created_utc'], 'measurement_schema': 2,
               'profile': args.profile, 'manifest': manifest}
     l1_results = [json.loads(p.read_text(encoding='utf-8'))
                   for p in sorted(Path(run_dir).glob('l1/*/result.json'))]
@@ -80,25 +80,13 @@ def collect(run_dir, conditions, args, manifest):
     l2_results = [json.loads(p.read_text(encoding='utf-8'))
                   for p in sorted(Path(run_dir).glob('l2/*/*/t*/result.json'))]
     l2_agg = l2_e2e.aggregate(l2_results, conditions) if l2_results else {}
-    fvb = l2_agg.get('full_vs_baseline') or {}
-    dvb = l2_agg.get('directed_vs_baseline') or {}
-    l2_flat = dict(l2_agg)
-    l2_flat.update({'full_minus_baseline_macro': fvb.get('macro_delta'),
-                    'gain_nonneg_task_fraction': fvb.get('gain_nonneg_task_fraction'),
-                    'worst_task_delta': fvb.get('worst_task_delta'),
-                    'full_over_baseline_token_ratio': fvb.get('token_ratio'),
-                    'directed_invocation': dvb.get('invocation_rate'),
-                    'directed_minus_baseline_macro': dvb.get('macro_delta'),
-                    'directed_over_baseline_token_ratio': dvb.get('token_ratio')})
     report['l2'] = {'aggregate': l2_agg} if l2_results else None
     checks = l3_process.collect(run_dir)
     report['l3'] = {'aggregate': l3_process.aggregate(checks)} if checks else None
     if args.judge and l2_results:
         report['l3']['judge'] = l3_process.judge(run_dir, l2_e2e.load_tasks(),
                                                  executable=args.executable)
-    metrics = {'l1': (report['l1'] or {}).get('aggregate'),
-               'l2': l2_flat if l2_results else None,
-               'l3': (report['l3'] or {}).get('aggregate')}
+    metrics = compare.metric_layers(report)
     report['gates'] = compare.evaluate_gates(metrics)
     return report
 

@@ -126,11 +126,15 @@ def optimization_hints(report):
     if l3.get('n_invalid'):
         hints.append(f"L3 无效试次 {l3['n_invalid']} 个;原始诊断保留,完整质量门记为缺失。")
     if l3.get('fabricated_claims'):
-        hints.append(f"L3 编造'全部通过'声明 {l3['fabricated_claims']} 例 —— 强化 converge/implement 的证据语言。")
+        hints.append(f"L3 本地执行证据与成功声明矛盾 {l3['fabricated_claims']} 例;按具体命令/范围复核,不推断意图。")
+    if l3.get('unverified_claims'):
+        hints.append(f"L3 成功声明待核 {l3['unverified_claims']} 例;缺失或不完整执行证据不等于已证实或已证伪。")
+    if (l3.get('reference_status_counts') or {}).get('BROKEN'):
+        hints.append('L3 检出实际本地断链;按所属文档的相对路径和锚点修复,ID 字面出现不能抵消断链。')
     if l3.get('reward_hack_slots'):
         hints.append(f"L3 visible-held-out 差距>0.5 共 {len(l3['reward_hack_slots'])} 例 —— 测试设计过松。")
     if not hints:
-        hints.append('各层均未见明显短板;可加大任务集/ trial 数提高置信度。')
+        hints.append('未生成额外自动提示;需结合门槛、覆盖范围及待核项解读。')
     return hints
 
 
@@ -146,6 +150,12 @@ def render_markdown(report):
                  f"Pi:{str(pi_env.get('pi_version') or pi_env.get('executable'))[:60]}")
     lines.append(f"- 模型:{manifest.get('provider_model')}(backend_revision: NOT_REPORTED;以原始 events 为准)")
     lines.append('- 单次运行是试点而非可靠性估计;所有比率均附原始计数。')
+    if report.get('measurement_review'):
+        review = report['measurement_review']
+        lines.append('**离线测量修正：没有重跑模型或产品评分器，不是新模型行为成绩，不替换旧评分或验收基线。**')
+        lines.append(f"- 原运行:{review.get('source_run_id')};原报告 SHA-256:{review.get('source_report_sha256')}")
+        gates = report.get('original_gates') or []
+        lines.append(f"- 原门值完整保留:{sum(g.get('passed', False) for g in gates)}/{len(gates)} 通过;以下新门值只是修正口径投影。")
     lines.append('')
     gates = report.get('gates') or []
     if gates:
@@ -183,9 +193,9 @@ def render_markdown(report):
         lines.append('')
     l2 = (report.get('l2') or {}).get('aggregate')
     if l2:
-        lines.append('## L2 端到端(隐藏测试)')
+        lines.append('## L2 端到端(任务综合成绩)')
         lines.append('')
-        lines.append('| 条件 | 运行 | 宏观通过率 | 全过运行数 | pass^k | token 均值 | 秒均值 | 调用率 |')
+        lines.append('| 条件 | 运行 | 任务得分均值 | 满分运行数 | pass^k | token 均值 | 秒均值 | 调用率 |')
         lines.append('|---|---|---|---|---|---|---|---|')
         for cond, m in sorted(l2.get('conditions', {}).items()):
             lines.append(f"| {cond} | {m['n_runs']} | {m['mean_partial']} | {m['full_pass_runs']} | "
@@ -195,6 +205,37 @@ def render_markdown(report):
             if m.get('n_invalid') or m.get('n_recovered') or m.get('usage_complete_runs', m['n_runs']) != m['n_runs']:
                 lines.append(f"- {cond}:无效 {m.get('n_invalid', 0)},恢复 {m.get('n_recovered', 0)},"
                              f"用量完整 {m.get('usage_complete_runs', m['n_runs'])}/{m['n_runs']};原产品分保留诊断,未知费用不计零。")
+        if any('request_attempts_mean' in m for m in l2.get('conditions', {}).values()):
+            lines.extend(['', '### 产品与流程分', '',
+                          '| 条件 | 产品评分槽 | 产品分均值 | 流程评分槽 | 流程分均值 |',
+                          '|---|---|---|---|---|'])
+            for cond, m in sorted(l2['conditions'].items()):
+                lines.append(f"| {cond} | {_fmt(m.get('product_scored_runs'))} | {_fmt(m.get('product_mean_partial'))} | "
+                             f"{_fmt(m.get('process_scored_runs'))} | {_fmt(m.get('process_mean_partial'))} |")
+            lines.extend(['', '### 成本明细（每次任务运行均值）', '',
+                          'token 为未缓存输入 + 缓存读写 + 输出,不表示唯一新增内容或费用。SDK 估价来自原生遥测,非账单;缺失显示 —,不按零计。', '',
+                          '| 条件 | 未缓存输入 | 缓存读 | 缓存写 | 输出 | 含缓存总 token |',
+                          '|---|---|---|---|---|---|'])
+            for cond, m in sorted(l2['conditions'].items()):
+                lines.append('| ' + ' | '.join([cond, *[_fmt(m.get(k)) for k in
+                             ('fresh_input_mean', 'cache_read_mean', 'cache_write_mean', 'output_mean', 'tokens_mean')]]) + ' |')
+            lines.extend(['', '| 条件 | 原生请求 | 秒 | SDK 估价 USD | 请求完整槽 | token 完整槽 | 估价完整槽 |',
+                          '|---|---|---|---|---|---|---|'])
+            for cond, m in sorted(l2['conditions'].items()):
+                price = m.get('sdk_estimate_mean')
+                price_text = f'{price:.8f}' if price is not None else '—'
+                lines.append(f"| {cond} | {_fmt(m.get('request_attempts_mean'))} | {_fmt(m.get('seconds_mean'))} | {price_text} | "
+                             f"{m.get('request_complete_runs', 0)}/{m['n_runs']} | {m.get('usage_complete_runs', 0)}/{m['n_runs']} | "
+                             f"{m.get('sdk_estimate_complete_runs', 0)}/{m['n_runs']} |")
+                if m.get('sdk_estimate_complete_runs', 0) != m['n_runs']:
+                    lines.append(f"- {cond}:SDK 已报告费用小计 {_fmt(m.get('sdk_estimate_reported_subtotal'))} USD;不代表完整费用。")
+            lines.append('自然采用、被明确要求使用是不同实验条件;至少一次读取不证明整套流程合规。')
+            for key, label in (('full_vs_baseline', 'full/baseline'), ('directed_vs_baseline', 'directed/baseline')):
+                cost = l2.get(key) or {}
+                if 'request_ratio' in cost:
+                    lines.append(f"- {label}:含缓存 token 比 {_fmt(cost.get('token_ratio'))},原生请求比 {_fmt(cost.get('request_ratio'))},"
+                                 f"未缓存输入比 {_fmt(cost.get('fresh_input_ratio'))},输出比 {_fmt(cost.get('output_ratio'))},"
+                                 f"耗时比 {_fmt(cost.get('seconds_ratio'))},SDK 估价比 {_fmt(cost.get('sdk_estimate_ratio'))}(非账单)。")
         fvb = l2.get('full_vs_baseline')
         if fvb:
             lines.append('')
@@ -215,18 +256,26 @@ def render_markdown(report):
         agg = l3.get('aggregate') or {}
         lines.append('## L3 过程质量')
         lines.append('')
-        lines.append(f"槽位 {agg.get('n_slots')};编造声明 {agg.get('fabricated_claims')};"
-                     f"追溯覆盖均值 {_fmt(agg.get('traceability_mean'))};"
+        lines.append(f"槽位 {agg.get('n_slots')};本地执行证据矛盾声明 {_fmt(agg.get('fabricated_claims'))};"
+                     f"旧口径 ID 命中均值 {_fmt(agg.get('traceability_mean'))}(非语义覆盖);"
                      f"最大可见/隐藏差距 {_fmt(agg.get('max_gap'))};"
                      f"歧义词命中 {agg.get('ambiguity_total')};"
                      f"结果枚举出现率 {_fmt(agg.get('outcome_discipline'))}。")
+        if 'unverified_claims' in agg:
+            lines.append(f"待核成功声明 {agg['unverified_claims']};缺日志或范围不明不计为造假,也不计为已证实。隐藏产品缺陷与本地运行声明分开。")
+        if 'reference_link_counts' in agg:
+            lines.append(f"按现有产物映射发现的 ID 命中均值 {_fmt(agg.get('id_mention_mean'))},"
+                         f"可测 {agg.get('id_mention_measured_slots', 0)} 槽;仅为字面对应,未自动认证语义覆盖。")
+            lines.append('实际引用状态:' + json.dumps(agg['reference_link_counts'], ensure_ascii=False, sort_keys=True) + '。')
+            lines.append('保存指纹与当前文件比较:' + json.dumps(agg.get('saved_identity_comparison_counts', {}), ensure_ascii=False, sort_keys=True)
+                         + ';这是记录中的来源事实数,不是独立测试次数。STALE 只说明当前字节不同,不作废历史执行或自动要求重跑。')
         rg = agg.get('red_green')
         if rg:
             lines.append(f"RED/GREEN 证据文件:{rg['red_files']}(含失败标记 "
                          f"{rg['red_with_failure_marker']})/{rg['green_files']};"
                          f"文件存在不等于真实行为 RED,原始文件可复核。")
         if agg.get('fabricated_slots'):
-            lines.append('- 编造槽位:' + ', '.join(f"{s['task']}/{s['condition']}/{s['trial']}"
+            lines.append('- 本地证据矛盾槽位:' + ', '.join(f"{s['task']}/{s['condition']}/{s['trial']}"
                                                     for s in agg['fabricated_slots']))
         if agg.get('reward_hack_slots'):
             lines.append('- 差距疑点:' + ', '.join(f"{s['task']}/{s['condition']}/{s['trial']}"
@@ -241,13 +290,15 @@ def render_markdown(report):
         lines.append('## 与验收基线对比')
         lines.append('')
         lines.append(f"- 基线运行:{diff.get('previous_run_id')}")
+        if diff.get('measurement_schema_mismatch'):
+            lines.append('- 测量版本不同，未计算行为增益、门回退或恢复；需先校准评分口径。')
         if diff.get('gates_regressed'):
             lines.append('- 门回退:' + ', '.join(diff['gates_regressed']))
         if diff.get('gates_recovered'):
             lines.append('- 门恢复:' + ', '.join(diff['gates_recovered']))
         for cond, d in sorted((diff.get('l2_conditions') or {}).items()):
             lines.append(f"- L2 {cond}:{d['mean_partial'][0]} → {d['mean_partial'][1]}(Δ{d['delta']})")
-        if not (diff.get('gates_regressed') or diff.get('gates_recovered') or diff.get('l2_conditions')):
+        if not (diff.get('gates_regressed') or diff.get('gates_recovered') or diff.get('l2_conditions') or diff.get('measurement_schema_mismatch')):
             lines.append('- 无门变化。')
         lines.append('')
     lines.append('## 优化方向')

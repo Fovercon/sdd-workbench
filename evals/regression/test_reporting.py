@@ -88,7 +88,7 @@ class TestRenderAndIndex(unittest.TestCase):
         self.assertIn('L1 相邻混淆', joined)
         self.assertIn('负例误触发', joined)
         self.assertIn('b', joined.split('L3')[0])  # negative task surfaced
-        self.assertIn('编造', joined)
+        self.assertIn('本地执行证据与成功声明矛盾 1 例', joined)
 
     def test_index_accept_and_finalize(self):
         import importlib

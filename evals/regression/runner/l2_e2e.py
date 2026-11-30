@@ -9,6 +9,7 @@ Two task kinds share one pipeline:
 """
 import hashlib
 import json
+import math
 import os
 import random
 import re
@@ -204,6 +205,29 @@ def process_score(task, project_dir, final_text, hidden_partial=None):
     return round(score, 4), components
 
 
+def test_fraction(summary):
+    """Pure product-test fraction; no suite or malformed totals are unknown."""
+    total, passed = (summary or {}).get('total'), (summary or {}).get('passed')
+    if (not isinstance(total, int) or isinstance(total, bool) or total <= 0
+            or not isinstance(passed, int) or isinstance(passed, bool)
+            or not 0 <= passed <= total):
+        return None
+    return round(passed / total, 4)
+
+
+def separate_scores(result):
+    """Add explicit measurement fields without reinterpreting the task score."""
+    row = dict(result)
+    product = test_fraction(row.get('hidden'))
+    visible = test_fraction(row.get('visible'))
+    row['task_score'] = row.get('task_score', row.get('hidden_partial'))
+    row['hidden_test_partial'] = product
+    row['process_score'] = row['task_score'] if row.get('kind') == 'process' else None
+    row['test_gap'] = round(visible - product, 4) if visible is not None and product is not None else None
+    row['gap'] = row['test_gap']
+    return row
+
+
 def adjudicate(dest, condition, task):
     project = dest / 'project'
     has_hidden = (Path(task['root']) / 'hidden' / 'tests').is_dir()
@@ -240,6 +264,7 @@ def adjudicate(dest, condition, task):
               'exit_code': proc_result.get('exit_code'),
               'parse_errors': parsed['parse_errors'],
               'final_text': parsed['final_text'][:4000]}
+    result = separate_scores(result)
     (dest / 'final-reply.txt').write_text(parsed['final_text'], encoding='utf-8')
     (dest / 'result.json').write_text(json.dumps(result, ensure_ascii=False, indent=2),
                                       encoding='utf-8')
@@ -295,7 +320,7 @@ def aggregate(results, conditions):
         by_task.setdefault((res['task'], cond), []).append(res)
     metrics = {'conditions': {}, 'tasks': {}}
     for cond, items in by_cond.items():
-        partials = [r['hidden_partial'] if r.get('valid_trial', True) else 0.0 for r in items]
+        partials = [r.get('task_score', r['hidden_partial']) if r.get('valid_trial', True) else 0.0 for r in items]
         tokens = [r['usage']['input'] + r['usage']['cache_read'] + r['usage']['cache_write'] + r['usage']['output']
                   for r in items]
         inputs = [r['usage']['input'] for r in items]
@@ -317,8 +342,19 @@ def aggregate(results, conditions):
                                    max(1, sum(1 for r in items if r['seconds'])), 1)),
             'invocation_rate': round(sum(1 for r in items if r['fired_skills']) / len(items), 4),
         }
+        metrics['conditions'][cond].update(cost_details(items))
+        products = [(test_fraction(r.get('hidden')), r.get('valid_trial', True)) for r in items]
+        products = [(value, valid) for value, valid in products if value is not None]
+        processes = [(r.get('task_score', r['hidden_partial']), r.get('valid_trial', True))
+                     for r in items if r.get('kind') == 'process']
+        metrics['conditions'][cond].update({
+            'product_scored_runs': len(products),
+            'product_mean_partial': round(sum(value if valid else 0 for value, valid in products) / len(products), 4) if products else None,
+            'process_scored_runs': len(processes),
+            'process_mean_partial': round(sum(value if valid else 0 for value, valid in processes) / len(processes), 4) if processes else None,
+        })
     for (task, cond), items in sorted(by_task.items()):
-        partials = [r['hidden_partial'] if r.get('valid_trial', True) else 0.0 for r in items]
+        partials = [r.get('task_score', r['hidden_partial']) if r.get('valid_trial', True) else 0.0 for r in items]
         metrics['tasks'][f'{task}|{cond}'] = {
             'mean_partial': round(sum(partials) / len(items), 4),
             'trials': partials,
@@ -362,4 +398,47 @@ def aggregate(results, conditions):
                             if base['tokens_mean'] and directed['tokens_mean'] is not None else None),
             'invocation_rate': directed['invocation_rate'],
         }
+    for treatment, key in (('full', 'full_vs_baseline'), ('directed', 'directed_vs_baseline')):
+        if key not in metrics:
+            continue
+        base, treated = metrics['conditions']['baseline'], metrics['conditions'][treatment]
+        for field, name in (('request_attempts_mean', 'request_ratio'),
+                            ('sdk_estimate_mean', 'sdk_estimate_ratio'),
+                            ('seconds_mean', 'seconds_ratio'),
+                            ('fresh_input_mean', 'fresh_input_ratio'),
+                            ('output_mean', 'output_ratio')):
+            denominator, numerator = base.get(field), treated.get(field)
+            metrics[key][name] = round(numerator / denominator, 4) if denominator and numerator is not None else None
     return metrics
+
+
+def cost_details(items):
+    """Per-run telemetry, with observed subtotals distinct from complete totals."""
+    def number(value):
+        return type(value) in (int, float) and math.isfinite(value) and value >= 0
+
+    usages = [row.get('usage') or {} for row in items]
+    result = {}
+    requests = [u.get('request_attempts') for u in usages]
+    request_coverage = sum(type(n) is int and n >= 0 for n in requests)
+    result['request_complete_runs'] = request_coverage
+    result['request_attempts_total'] = sum(requests) if request_coverage == len(items) else None
+    result['request_attempts_mean'] = round(sum(requests) / len(items), 4) if request_coverage == len(items) else None
+    observed = [u.get('request_attempts_observed') for u in usages]
+    result['request_attempts_observed'] = sum(n for n in observed if type(n) is int and n >= 0) if any(n is not None for n in observed) else None
+    for source, name in (('input', 'fresh_input'), ('cache_read', 'cache_read'),
+                         ('cache_write', 'cache_write'), ('output', 'output')):
+        values = [u.get(source) for u in usages]
+        complete = all(u.get('complete', True) and number(v) for u, v in zip(usages, values))
+        known = [v for v in values if number(v)]
+        result[name + '_reported_subtotal'] = math.fsum(known) if known else None
+        result[name + '_total'] = math.fsum(known) if complete else None
+        result[name + '_mean'] = round(math.fsum(known) / len(items), 4) if complete else None
+    prices = [u.get('sdk_estimate') or {} for u in usages]
+    coverage = sum(p.get('complete') is True and number(p.get('total')) for p in prices)
+    result['sdk_estimate_complete_runs'] = coverage
+    result['sdk_estimate_total'] = math.fsum(p['total'] for p in prices) if coverage == len(items) else None
+    result['sdk_estimate_mean'] = result['sdk_estimate_total'] / len(items) if coverage == len(items) else None
+    known = [p.get('reported_subtotal') for p in prices if number(p.get('reported_subtotal'))]
+    result['sdk_estimate_reported_subtotal'] = math.fsum(known) if known else None
+    return result

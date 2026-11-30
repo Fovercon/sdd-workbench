@@ -6,9 +6,11 @@ events, message.text) as a fallback. Streaming message_update deltas are never
 counted. Unknown event shapes are counted, never silently dropped.
 """
 import json
+import math
 import re
 import shlex
 from pathlib import Path
+from sys import float_info
 
 _INPUT_KEYS = ('input', 'input_tokens', 'prompt_tokens')
 _CACHE_READ_KEYS = ('cacheRead', 'cache_read_tokens', 'cached_input_tokens', 'cache_read')
@@ -70,6 +72,13 @@ def _reported_tokens(usage):
     return isinstance(usage, dict) and any(
         isinstance(usage.get(k), (int, float)) and not isinstance(usage.get(k), bool)
         and usage[k] > 0 for k in keys)
+
+
+def _sdk_price(one):
+    cost = one.get('cost') if isinstance(one, dict) else None
+    total = cost.get('total') if isinstance(cost, dict) else None
+    if type(total) in (int, float) and 0 <= total <= float_info.max:
+        return total
 
 
 def trial_valid(exit_code, parsed):
@@ -141,6 +150,11 @@ def parse(path):
     result_fallbacks = []
     native = {'status': 'legacy', 'last_stop_reason': None, 'errors': [], 'retry_events': []}
     turn_message_events = 0
+    native_attempts = 0
+    legacy_usage = False
+    sdk_records = []
+    sdk_unclassified_events = 0
+    last_native_usage_missing = False
 
     def observe_message(message, line_no):
         nonlocal unclassified_usage_events
@@ -186,10 +200,19 @@ def parse(path):
                                      'message': event.get('message')})
             usage['unknown_error_attempts'] += 1
             unclassified_usage_events += 1
+            # A top-level failure cannot be attributed to a specific assistant message_end.
+            sdk_unclassified_events += 1
         if etype == 'message_end':
             if isinstance(event.get('message'), dict) and event['message'].get('role') == 'assistant':
+                message = event['message']
                 turn_message_events += 1
-                observe_message(event['message'], line_no)
+                native_attempts += 1
+                observe_message(message, line_no)
+                one = message.get('usage')
+                if not isinstance(one, dict):
+                    one = event.get('usage')
+                last_native_usage_missing = not isinstance(one, dict)
+                sdk_records.append((_sdk_price(one), _unknown_error_usage(message)))
             counted = _handle_message_end(event, usage, assistant_texts, calls)
             if counted is True:
                 turn_usage_events += 1
@@ -219,9 +242,17 @@ def parse(path):
                 one = _event_usage(event)
                 if not turn_usage_events and _add_usage(one, usage):
                     missing_message_usage = max(0, missing_message_usage - 1)
+                    if not turn_message_events:
+                        legacy_usage = True
+                        sdk_records.append((_sdk_price(one), False))
+                    elif turn_message_events == 1 and last_native_usage_missing:
+                        # Only an absent usage object permits the existing token fallback to supply price.
+                        sdk_records[-1] = (_sdk_price(one), sdk_records[-1][1])
                 elif (not turn_usage_events and not missing_message_usage
                       and any('usage' in node for node in _walk(event))):
                     unclassified_usage_events += 1
+                    legacy_usage = True
+                    sdk_records.append((_sdk_price(one), False))
                 unclassified_usage_events += missing_message_usage
                 turn_usage_events, missing_message_usage = 0, 0
                 turn_message_events = 0
@@ -229,6 +260,7 @@ def parse(path):
                 result_fallbacks.append(_event_usage(event))
             elif etype not in _KNOWN_TYPES and any('usage' in node for node in _walk(event)):
                 unclassified_usage_events += 1
+                sdk_unclassified_events += 1
             # Preserve legacy tool calls and text independently from usage.
             for node in _walk(event):
                 tool = node.get('tool') or node.get('name')
@@ -248,9 +280,35 @@ def parse(path):
     if not usage['usage_events'] and result_fallbacks:
         if len(result_fallbacks) != 1 or not _add_usage(result_fallbacks[0], usage):
             unclassified_usage_events += len(result_fallbacks)
+        if any(isinstance(one, dict) for one in result_fallbacks):
+            legacy_usage = True
+            if sdk_records or len(result_fallbacks) != 1:
+                # Result aggregates can overlap with earlier priced records.
+                sdk_unclassified_events += len(result_fallbacks)
+            else:
+                sdk_records.append((_sdk_price(result_fallbacks[0]), False))
     usage['unclassified_usage_events'] = unclassified_usage_events
     usage['complete'] = (bool(usage['usage_events']) and not unclassified_usage_events
                          and not usage['unknown_error_attempts'])
+    if native_attempts:
+        source = 'mixed' if legacy_usage else 'native'
+    else:
+        source = 'legacy' if legacy_usage else 'none'
+    exact_requests = source == 'native' and not (parse_errors or sdk_unclassified_events)
+    usage['request_attempts'] = native_attempts if exact_requests else None
+    usage['request_attempts_observed'] = native_attempts
+    usage['request_count_source'] = source
+    missing_prices = sum(price is None or partial for price, partial in sdk_records)
+    missing_prices += sdk_unclassified_events + parse_errors
+    try:
+        subtotal = math.fsum(price for price, _ in sdk_records if price is not None)
+    except OverflowError:
+        subtotal = None
+    sdk_complete = (bool(sdk_records) and subtotal is not None and not missing_prices
+                    and not native['errors'] and not native['retry_events'])
+    usage['sdk_estimate'] = {'reported_subtotal': subtotal,
+                             'total': subtotal if sdk_complete else None,
+                             'complete': sdk_complete, 'missing_events': missing_prices}
     seen, reads = set(), []
     for tool, target in calls:
         key = (tool, target)
