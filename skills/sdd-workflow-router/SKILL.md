@@ -59,7 +59,7 @@ Do not add a packet to an ordinary local repair or when current context suffices
   A visibly applicable direct task above needs no lifecycle inventory.
 - **`RUN`:** read [references/closed-loop-model.md](references/closed-loop-model.md)
   for mission authority, continuous stage invocation, evidence, recovery and actual
-  completion, and the routing model when choosing stages. Never infer Spec derivation
+  completion, including its guarded checkpoint worker entry, and the routing model when choosing stages. Never infer Spec derivation
   or technical delegation from delivery phrasing. Establish them explicitly as that
   reference requires; preserve already-recorded authority and reserved human gates.
   A stage return hands control back to the controller, not automatically to the user.

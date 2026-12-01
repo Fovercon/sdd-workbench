@@ -16,6 +16,9 @@ existing project workflow with invocation-specific output and tested identities.
 - [Save the actual check](#save-the-actual-check)
 - [Use the generated reference](#use-the-generated-reference)
 - [Verify the references actually saved](#verify-the-references-actually-saved)
+- [Render a review fragment](#render-a-review-fragment)
+- [Check selected record file identities](#check-selected-record-file-identities)
+- [Publish and check report facts](#publish-and-check-report-facts)
 
 ## Save the actual check
 
@@ -129,3 +132,117 @@ Resolve missing or ambiguous targets and incomplete records before relying
 on their evidence. Verification reads files and reports findings. Mechanical
 reference corrections use the same document-edit authority as the original
 update.
+
+## Render a review fragment
+
+```sh
+python3 /path/to/sdd-implement-slice/scripts/evidence.py verify \
+  --root . --document design/tasks.md --report-from design/review.md
+```
+
+`--report-from` prints UTF-8 Markdown to stdout and uses the project-relative
+review location as the origin for clickable links. The review may be planned.
+The helper creates no files. The input is the existing document named by
+`--document`. For records linked from a separate receipt, select that receipt
+as the input. Verification follows the links saved in the input document
+without recursively searching linked documents.
+
+Each row links the original observation and prints its actual historical child
+exit, each declared file's current state against the recorded starting identity,
+and any recorded start/end differences. The rows cover the declared paths of
+each linked observation. Identical rows for the same linked
+observation appear once. Reference and read diagnostics stay visible. Ordinary
+links alone produce no check rows. Without `--current`, the exit code describes
+the reference check. This output mode is separate from `--summary`.
+
+When authorized, insert the four-column table into the existing
+`Verification Evidence` section. The original record carries stdout, stderr
+and tested identities.
+Retain project-required inline evidence and frozen bytes. The comparisons
+apply to the listed paths as read during verification. The reviewer judges
+current contract coverage, environment, and any fresh or independent checks
+needed for the decision.
+
+## Check selected record file identities
+
+```sh
+python3 /path/to/sdd-implement-slice/scripts/evidence.py verify \
+  --root . --document design/tasks.md --report-from design/review.md \
+  --current auto
+```
+
+`--current auto` selects every linked record that meets the checks below. Use
+it by itself. To check specific records, repeat `--current` with saved link
+targets relative to `--document`. Aliases of the same log and anchor select
+one record. Each target must resolve to a generated record already linked in
+that document. Selection checks the complete results before formatting.
+
+- `CONFIRMED` (exit 0) means every selected child exited 0, every declared file
+  matched its recorded start when read, and no selected record showed a
+  start/end identity difference.
+- `BLOCKED` (exit 1) reports why a complete selected record cannot support
+  that file-identity statement. In auto mode it means no linked records met
+  the checks. The selection is empty, and the historical rows stay visible.
+- `INVALID` (exit 2) means a reference or selection could not be verified.
+  A failed reference check takes precedence over selection results.
+
+JSON modes include `current_selection` with the combined status, selected
+targets and their reasons. Markdown keeps the historical rows and adds the
+selection result. Promote only the command's own stdout with exit 0 as the
+file-identity statement. Keep diagnostics for a blocked or invalid selection.
+Historical records can still support a narrower tested behavior after declared
+files change. Current contract coverage, environment, and independent proof
+remain review decisions.
+
+## Publish and check report facts
+
+For a Markdown report with existing write authority, publish the recorder's
+fact table from the saved references in `--document`. Use project-relative
+paths and an existing parent directory for the report. The input and report
+can be the same file. Keep original evidence citations outside the managed
+section in that case. The helper compares filesystem identities and excludes
+its previous table when looking up references.
+
+```sh
+python3 /path/to/sdd-implement-slice/scripts/evidence.py publish \
+  --root . --document design/receipt.md --report-from design/review.md
+
+python3 /path/to/sdd-implement-slice/scripts/evidence.py publish \
+  --root . --document design/receipt.md --report-from design/review.md --check
+```
+
+The first publish appends the section or fills an existing pair of standalone
+`<!-- sdd-evidence-facts:start -->` and `<!-- sdd-evidence-facts:end -->` markers.
+Later publishes replace only the table between those markers. The helper
+preserves the existing file mode and every byte outside the managed section.
+Keep assessment of contract coverage, environment and independence in the
+surrounding report. Use `verify` when the project format is frozen or the
+task authorizes only reading.
+
+Both commands recompute the saved references and automatic current selection.
+`--current auto` is optional. Read the process exit code and JSON result
+together.
+
+- Exit 0 reports `PUBLISHED`, or `MATCH` with `--check`. Current selection is
+  `CONFIRMED`, and a check requires the saved table to match byte for byte.
+- Exit 1 reports `BLOCKED` for current proof gaps or `STALE` when a check
+  finds missing or changed facts with otherwise confirmed selection.
+- Exit 2 reports `INVALID` for reference, path or report layout errors.
+
+On a completed `--check`, `facts_match` is true when the saved managed table
+matches the recomputed table byte for byte and false when it differs or is
+missing. This comparison applies to every selection, including `BLOCKED` and
+`INVALID`. Errors that prevent a safe comparison omit the field, as do write
+operations. Assess selection and coverage separately.
+
+`updated` identifies an actual replacement. An explicit publish can refresh
+the negative facts for a blocked or invalid reference check. It refuses
+unreadable input, unsafe report paths, record logs, declared sources of linked
+records, and damaged markers or markers inside code or raw HTML. An archive
+with a generated record heading recognized by `verify` is protected even
+when the input cites another log. Source protection includes aliased paths.
+If record damage or unsupported link syntax prevents establishing linked
+sources, both commands return `INVALID` and leave the report intact.
+The helper stages the replacement in the report directory and checks for
+changes to the destination before renaming. File identities reflect individual
+reads. Each check opens files for reading only.

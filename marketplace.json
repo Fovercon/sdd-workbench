@@ -5,7 +5,7 @@
     {
       "name": "sdd-workbench",
       "source": "./",
-      "version": "0.6.3",
+      "version": "0.6.4",
       "description": "Requirements, design, implementation, verification and delivery skills"
     }
   ]

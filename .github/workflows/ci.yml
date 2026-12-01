@@ -51,6 +51,9 @@ jobs:
           sys.exit(not result.wasSuccessful())
       - if: runner.os != 'Windows'
         run: python -B -m unittest discover -s skills/sdd-workflow-router/tests -v
+      - name: Check portable checkpoint diagnostics and unsupported invocation
+        if: runner.os == 'Windows'
+        run: python -B -m unittest discover -s skills/sdd-workflow-router/tests -p test_sdd_loop.py -v
       - run: python tools/package.py build
   native-agents:
     runs-on: ubuntu-latest

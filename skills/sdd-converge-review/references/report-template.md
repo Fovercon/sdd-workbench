@@ -57,6 +57,9 @@ Adapt this template to the repository. Preserve the decision, evidence labels, c
 
 ## Verification Evidence
 
+Facts input: <existing task/receipt document used for this evidence>
+
+<!-- sdd-evidence-facts:start -->
 | Check | Exact command or source | Result | Currency / limitation |
 |---|---|---|---|
 | Focused tests | `<command>` | PASS / FAIL / BLOCKED | <fresh, date> |
@@ -64,6 +67,7 @@ Adapt this template to the repository. Preserve the decision, evidence labels, c
 | Integration/E2E | <command/report> | <result> | <environment> |
 | Semantic eval | <dataset/rubric> | <result> | <sample and judge limits> |
 | Performance | <report> | <result> | <workload boundary> |
+<!-- sdd-evidence-facts:end -->
 
 ## Evidence Limits and Unknowns
 
@@ -81,6 +85,12 @@ Adapt this template to the repository. Preserve the decision, evidence labels, c
 2. <verification that proves closure>
 3. Re-run convergence review for the affected contract rows.
 ```
+
+For writable reports with bundled records, the controller's `publish` fills the
+managed block and `publish --check` checks it after the final edit. The tool table
+replaces the example rows above; narrative and coverage keep their own sections.
+For other capture formats, adapt the evidence table to the established project
+format and omit the managed markers. A frozen report keeps its required format.
 
 ## Compact Response Form
 

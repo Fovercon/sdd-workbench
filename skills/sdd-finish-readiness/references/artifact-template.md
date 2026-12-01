@@ -22,7 +22,7 @@ authorization: NOT_REQUIRED | PENDING | GRANTED_FOR_BASELINE |
 | Dirty/untracked state | ... | ... |
 | Agent instructions | ... | ... |
 | Spec/Plan | ... | approved versions |
-| Convergence decision | ... | report, command evidence, date |
+| Convergence decision | ... | report, facts input, managed-block check when applicable, date |
 | Candidate artifact | ... | hash/manifest or not yet built |
 
 Drift: `NONE | FINISH_ONLY | IMPLEMENTATION | UNKNOWN`

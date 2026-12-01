@@ -67,6 +67,21 @@ record that limit instead of silently narrowing “any” to the tested examples
 
 Prefer current, reproducible evidence. Run safe, relevant checks when the user's request and repository rules permit them. Record the exact command and result; distinguish a fresh run from a historical report.
 
+For bundled check records in a report whose writing is authorized, finish the
+coverage and findings, then have the controller [publish the facts](../sdd-implement-slice/references/evidence-records.md)
+with `publish --document INPUT --report-from REPORT`. The tool owns the report's
+single managed evidence block; coverage rows refer to its original check links.
+After the last report edit, the controller uses the same arguments with `--check`.
+Only that helper's own exit 0 confirms the block matches freshly computed facts;
+keep blocked/invalid diagnostics as a gap. Record the input document once with
+the report's verification provenance, so Finish checks the same input.
+
+For a read-only review, use `verify --current auto --report-from REPORT` and its
+original stdout. Preserve frozen formats and required self-contained fields.
+If the helper is unavailable or the project uses another capture format, use
+that established evidence and identify the verification limit. File identity
+confirmation leaves contract coverage and domain findings with the reviewer.
+
 Select verification in proportion to risk:
 
 - deterministic logic: focused unit and component tests;

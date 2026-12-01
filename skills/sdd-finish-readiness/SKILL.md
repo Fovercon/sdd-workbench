@@ -81,6 +81,17 @@ The readiness baseline must identify the same content that convergence reviewed.
 
 ### 3. Confirm convergence entry conditions
 
+When the convergence report contains a helper-managed evidence block, the
+controller rechecks it using the report's recorded facts input and
+[`publish --check`](../sdd-implement-slice/references/evidence-records.md).
+Read the helper's own exit status and structured result. Return to convergence
+if `facts_match` is false or absent, or if the report claims a current identity
+the selection cannot support. A negative selection with `facts_match: true`
+can support only the historical scope established by its individual records.
+Assess that scope, contract coverage and target gates under project policy.
+Report repair belongs to its authorized owner. Missing helper support requires
+the project's established evidence check and an explicit limit.
+
 Require:
 
 - mandatory contract items verified or explicitly not applicable;
