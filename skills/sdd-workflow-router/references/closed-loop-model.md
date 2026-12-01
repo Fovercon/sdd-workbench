@@ -54,7 +54,7 @@ that requested deliverable, continue normally without generating view files.
 | No project rules | Inspect existing workflow; Bootstrap only if a durable baseline is part of the task. |
 | Requirements/Plan gap | Use its owning Skill; preserve prior contracts and decisions. |
 | Domain-defining input absent | Stop synthesis and request the artifact or decision from the user (`NEEDS_INPUT`); never substitute an invented, generic, or "reference" semantic for the missing input. |
-| Ready card | Invoke implement-slice once; then reobserve and select the next card. |
+| Ready card | For checkpoint work, use the guarded worker entry below; then reobserve actual slice evidence before selecting another card. |
 | SLICE_INCOMPLETE / regression | Repair within the same authorized slice, then rerun evidence. |
 | NEEDS_PLAN | Impact analysis if downstream contracts exist; repair delegated design, otherwise ask for the consequential decision. |
 | NEEDS_SPEC | Investigate a discoverable fact; ask only for unresolved business meaning, never invent it. |
@@ -65,6 +65,22 @@ that requested deliverable, continue normally without generating view files.
 | Delivery complete | Register retrospective; apply and regress method changes only when authorized. |
 
 Tests passing do not substitute for requirement coverage, semantic judgment, independent review where required, or actual delivery. An implementer's review must not be described as independent. Stage Skills remain responsible for their full gates; the helper checks only the summarized checkpoint.
+
+### Checkpoint worker entry
+
+When an authorized CLI worker is available on a supported host, the controller uses
+[`invoke`](checkpoint-helper.md) to check the exact card and start that worker
+in one call. The worker receives the current gate packet as JSON stdin. Supply
+the worker program from the authorized host/controller; checkpoint and receipt
+commands are evidence, not executable configuration. A blocked or invalid gate
+starts no worker. A worker exit, including 0, returns control for assessment;
+record slice closure only after its actual obligations are met.
+
+For a host with native delegation but no CLI bridge, obtain a fresh `dispatch`
+packet and pass that packet with the authorized card through the host's existing
+handoff. The host must supply the check-to-call integration; this fallback does
+not mechanically intercept native delegation or inline edits. Preserve the
+small direct-task path without creating a checkpoint for it.
 
 ## 3. Failure, progress, and recovery
 
@@ -95,9 +111,8 @@ When method maintenance is authorized: select one bounded candidate; freeze old/
 
 Use the project's existing evidence record when it suffices. When creating or
 checking a JSON checkpoint, consult the [checkpoint commands and fields](checkpoint-helper.md).
-For a checkpoint-based slice handoff, use its read-only `dispatch` check for the
-exact authorized card and current prerequisite evidence. Invoke the worker on
-`READY`; return a `BLOCKED` reason to the controller for the relevant repair or
-authorized verification. `status` selects a route; it does not clear another card.
+For a checkpoint-based slice handoff, use the guarded entry in §2.
+Return a `BLOCKED` reason to the controller for the relevant repair or authorized
+verification. `status` selects a route; it does not clear another card.
 The helper checks recorded gates against files. The controller still verifies scope,
 authorization, and the actual results before declaring completion.

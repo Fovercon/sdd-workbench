@@ -81,6 +81,17 @@ The readiness baseline must identify the same content that convergence reviewed.
 
 ### 3. Confirm convergence entry conditions
 
+When the convergence report contains a helper-managed evidence block, the
+controller rechecks it using the report's recorded facts input and
+[`publish --check`](../sdd-implement-slice/references/evidence-records.md).
+This is read-only: use the helper's own exit status and structured result, then
+assess the contract and target gates below. A stale/altered block or unsupported
+current-identity claim returns to convergence. An exact negative block can still
+truthfully document historical evidence: assess its stated scope under project
+policy, without inventing a current identity or discarding valid older assertions.
+Report repair belongs to its authorized owner. Missing helper support requires
+the project's established evidence check and an explicit limit.
+
 Require:
 
 - mandatory contract items verified or explicitly not applicable;

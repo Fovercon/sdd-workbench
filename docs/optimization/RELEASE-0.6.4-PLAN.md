@@ -33,9 +33,10 @@
 
 **Interfaces:**
 - 保留现有只读 `dispatch`；新增 CLI `invoke CHECKPOINT --root ROOT --slice ID --card PATH --timeout SECONDS --worker PROGRAM ARG...`。
-- `--worker` 为最后一个 helper 参数，argv 完全来自当前获准控制器；timeout 为有限正数。只在 invoke 接受这两个参数。
+- `--worker` 为最后一个 helper 参数，argv 完全来自当前获准控制器；timeout 为有限正数且不超过 2,000,000 秒，超上限在启动前拒绝，不接受后静默缩短。只在 invoke 接受这两个参数。
 - 同次读取 checkpoint 原始字节、调用已有 dispatch、绑定 checkpoint SHA；仅 READY 时启动一次 argv，以项目 root 为 cwd，将完整 packet 作为 JSON stdin。worker stdout/stderr 走 stderr，CLI stdout 为紧凑结果 JSON，避免结果与 gate 混为同一协议。
 - 返回 0 仅表示 gate READY 且实际 worker 退出 0，结果明确 `worker_started`、真实 `worker_exit` 和 dispatch；已知阻断/worker 非零或超时返回 1，无效输入/启动失败返回 2。不得写 checkpoint 或伪造 SLICE_DONE。
+- 审阅修正：invoke 的受控执行先支持 POSIX 会话/进程组；超时、中断及直接 worker 结束时回收该组的普通子进程，避免捕获管道被遗留子进程拖住或出现迟到写入。无法提供这项执行所有权的宿主在启动前返回 2，沿用只读 packet/native handoff；旧诊断仍跨平台。故意逃逸的新会话不在保证内，不增加通用沙箱或平台 job 管理器。
 
 - [ ] 写正向真实 child 读取 stdin/写见证，以及 stale/missing/card/authority/budget/invalid/independent-future、worker 非零/超时测试；观察新能力缺失造成 RED，日志保存在本轮外部目录。
 - [ ] 最小实现并运行目标 tests；原 helper 状态输出与 1e 基准兼容。
