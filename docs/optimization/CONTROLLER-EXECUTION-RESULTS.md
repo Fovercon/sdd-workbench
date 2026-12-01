@@ -2,7 +2,7 @@
 
 本轮落实两项能力：同次检查并启动真实 worker；工具维护报告事实区并在收尾只读重算。这里记录技能维护实验，业务项目仍按自己的合同验收。
 
-状态：实现、独立审阅、受影响自然试验及最终 211 个标准试次已完成；最终发行记录提交为 `5c21248`，等待该提交 CI、main/tag 集成及真实资产核验。没有接受新评测基线。
+状态：本轮已完成并正式发布 v0.6.4。实现、独立审阅、受影响自然试验、最终 211 个标准试次、候选与标签 CI、main/tag 集成及实际资产来源核验均已完成。没有接受新评测基线。
 
 ## 实现和审阅
 
@@ -42,7 +42,9 @@ Router 两类任务各两个新会话，前后均 4/4 正确交接；候选在�
 
 后续优先观察可用工具的实际采用、先消费机械事实再作判断以减少重复读取，以及合同归因/结果流来源。评测器后续可以区分阶段入口与共享资源读取，并支持缺失用量的界限推断；本轮冻结评分不改。本版提供可实际调用的机械保障，不宣称全流程稳定降本或普遍语义准确。
 
-发布后状态将在真实 main/tag/资产与来源签名核验完成后补记。
+正式发布于 `2026-12-01T13:09:10Z`。远端 main 与 annotated `v0.6.4` 均指向 `5c21248be1455165d275d03dfd5c3fe263579a16`，标签对象为 `596bed24c25624b89d3a5f6523f91c8a6b316ce0`。[GitHub Release](https://github.com/Fovercon/sdd-workbench/releases/tag/v0.6.4) · [成功的标签工作流](https://github.com/Fovercon/sdd-workbench/actions/runs/46652248236)
+
+实际下载四个资产的摘要与 GitHub 元数据一致，ZIP/manifest/SHA256SUMS 与两次精确提交复建逐字节相同；三个 Sigstore 验证均绑定仓库、工作流、tag 和精确源提交，21 个核验命令全 0。GitHub `immutable=false` 按实记录，不宣称远端锁定。发布后的最后一次维护提交只更新优化目录中的状态与证据索引，相关本地文档/链接检查通过，不改变包内容或重跑模型。
 
 ## 证据索引（仓库外原档）
 
@@ -55,3 +57,6 @@ Router 两类任务各两个新会话，前后均 4/4 正确交接；候选在�
 - [用量分项](/home/wangyuan/.sdd-regression/experiments/controller-execution-064-20261201-h_0z_vx9/FORWARD-USAGE-COMPONENTS.json)
 - [停止中途调度的实际记录](/home/wangyuan/.sdd-regression/experiments/controller-execution-064-20261201-h_0z_vx9/INTERIM-STANDARD-ENDED.json)
 - [最终源码双构建与六目标安装](/home/wangyuan/.sdd-regression/experiments/controller-execution-064-20261201-h_0z_vx9/INSTALL-BUILD-RESULTS-22b7d70.md)
+
+- [实际发布下载与来源核验](/home/wangyuan/.sdd-regression/experiments/controller-execution-064-20261201-h_0z_vx9/RELEASE-PUBLISHED-VERIFICATION.md)
+- [21 个实际核验命令及结果](/home/wangyuan/.sdd-regression/experiments/controller-execution-064-20261201-h_0z_vx9/release-download-v0.6.4/verification.json)

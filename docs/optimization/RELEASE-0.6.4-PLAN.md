@@ -76,7 +76,9 @@
 - [x] 定向：真实 gate→child 的阻断/恢复/独立/失败路径，记录当次 packet 与实际启动见证；报告生成/负事实/篡改检查由独立 oracle 在动作后判定。
 - [x] 用匹配写入已授权的自然 Converge 任务验证基准与候选（至少每组 5 个新会话）；冻结提示、项目原始字节、权限、评分标准；人工复核每个标记。保留未启动、失败、provider 恢复和成本未知，不以补跑换样。
 - [x] 使用注册模型 `deepseek/deepseek-flash`，记录实际身份与后端未报告限制。比较观察记录、命令次数和测试用例数时保留各自单位，不按是否出现更多 ID 判语义成功。
-- [ ] 对确切最终运行源完成受影响 forward 和 `python3 evals/regression/run.py --profile standard --suite-ref EXACT_COMMIT`，同口径对照旧报告，不 accept。完成本地 package、主单元、router、context、regression harness 和相关发布 CI 检查；UI 未改不新增 UI 实现。
+- [x] 对确切最终运行源完成受影响 forward 和 `python3 evals/regression/run.py --profile standard --suite-ref EXACT_COMMIT`，同口径对照旧报告，不 accept。完成本地 package、主单元、router、context、regression harness 和相关发布 CI 检查；UI 未改不新增 UI 实现。
 - [x] 从 `origin/main` 形成独立发行树，仅选本次已验证的运行文件、依赖测试和发行文档；保留发行 CI，不混入维护 evals 或优化草稿。bump 0.6.4，确认运行 bytes 与已评测候选一致。
-- [ ] 临时目标执行六种安装/升级/回退/用户编辑保护、确定性双构建；候选 CI 通过后 ff-only main，推新 annotated v0.6.4。用户本轮已明确授权推送发布，无需再次索取许可。
-- [ ] 等标签 Release 完成，下载四资产，核 SHA、包版本与本地复建，并按仓库/工作流/标签/精确提交验证 Sigstore bundle；报告真实模型边界和发布 URL。
+- [x] 临时目标执行六种安装/升级/回退/用户编辑保护、确定性双构建；候选 CI 通过后 ff-only main，推新 annotated v0.6.4。用户本轮已明确授权推送发布，无需再次索取许可。
+- [x] 等标签 Release 完成，下载四资产，核 SHA、包版本与本地复建，并按仓库/工作流/标签/精确提交验证 Sigstore bundle；报告真实模型边界和发布 URL。
+
+发布收尾：远端 main 与 annotated v0.6.4 均为 `5c21248be1455165d275d03dfd5c3fe263579a16`；标签工作流 `46652248236` 成功，实际四资产下载、双构建和三份 Sigstore 来源验证均通过。原始模型评分及未知用量保留，未执行 --accept。本次收尾只更新排除在包外的维护状态，不重复模型评测。
