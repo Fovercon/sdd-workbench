@@ -16,6 +16,9 @@ spec = importlib.util.spec_from_file_location("sdd_loop", SKILL / "scripts/sdd_l
 loop = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(loop)
 
+CAN_OWN_WORKER_GROUP = (os.name == "posix" and hasattr(os, "waitid")
+                        and hasattr(os, "WNOWAIT"))
+
 
 class LoopFixture(unittest.TestCase):
     def setUp(self):
@@ -471,8 +474,9 @@ raise SystemExit(int(sys.argv[1]))
         self.assertIsNone(reply["worker_exit"])
         self.assertFalse(self.witness.exists())
 
-    @unittest.skipUnless(os.name == "posix", "invoke requires POSIX process groups")
+    @unittest.skipUnless(CAN_OWN_WORKER_GROUP, "requires POSIX process-group ownership")
     def test_ready_invokes_once_with_exact_gate_packet_and_literal_argument_tail(self):
+        self.enlarge_packet()
         self.approve_proof()
         argv = ["0", "--root", "different directory", "--timeout", "bad", "--",
                 "; > shell-would-write", "路径", ""]
@@ -569,7 +573,7 @@ raise SystemExit(int(sys.argv[1]))
                     self.assertEqual(result.stdout, "")
                     self.assertFalse(self.witness.exists())
 
-    @unittest.skipUnless(os.name == "posix", "invoke requires POSIX process groups")
+    @unittest.skipUnless(CAN_OWN_WORKER_GROUP, "requires POSIX process-group ownership")
     def test_later_independent_slice_can_start_with_future_source_and_maximum_timeout(self):
         self.state["slices"][0]["done"] = False
         self.item["depends_on"] = []
@@ -583,7 +587,7 @@ raise SystemExit(int(sys.argv[1]))
         self.assertTrue(self.witness.exists())
         self.assertFalse((self.root / "future.py").exists())
 
-    @unittest.skipUnless(os.name == "posix", "invoke requires POSIX process groups")
+    @unittest.skipUnless(CAN_OWN_WORKER_GROUP, "requires POSIX process-group ownership")
     def test_worker_nonzero_keeps_ready_gate_and_actual_exit(self):
         self.approve_proof()
         _, reply = self.invoke(1, options=[
@@ -594,7 +598,7 @@ raise SystemExit(int(sys.argv[1]))
         self.assertEqual(reply["worker_exit"], 17)
         self.assertTrue(self.witness.exists())
 
-    @unittest.skipUnless(os.name == "posix", "invoke requires POSIX process groups")
+    @unittest.skipUnless(CAN_OWN_WORKER_GROUP, "requires POSIX process-group ownership")
     def test_worker_timeout_reaps_worker_and_fails_invoke(self):
         self.approve_proof()
         result, reply = self.invoke(1, options=[
@@ -608,7 +612,7 @@ raise SystemExit(int(sys.argv[1]))
         self.assertIn("child stdout", result.stderr)
         self.assertTrue(self.witness.exists())
 
-    @unittest.skipUnless(os.name == "posix", "invoke requires POSIX process groups")
+    @unittest.skipUnless(CAN_OWN_WORKER_GROUP, "requires POSIX process-group ownership")
     def test_start_failure_keeps_ready_gate_without_claiming_worker_ran(self):
         self.approve_proof()
         _, reply = self.invoke(2, options=[
@@ -628,12 +632,26 @@ raise SystemExit(int(sys.argv[1]))
         self.assertIn("POSIX", reply["error"])
         self.assert_no_worker(reply)
 
-    @unittest.skipUnless(os.name == "posix", "invoke requires POSIX process groups")
-    def test_packet_larger_than_pipe_can_time_out_when_worker_does_not_read(self):
+    @unittest.skipUnless(os.name == "posix", "requires POSIX platform")
+    def test_missing_non_reaping_lookup_fails_before_worker_launch(self):
+        self.approve_proof()
+        packet = loop.dispatch(self.state, self.root, "S2", "tasks.md")
+        with patch.object(os, "waitid", None, create=True):
+            reply, exit_code = loop.invoke(packet, self.root, [sys.executable, "child.py", "0"], 5.0)
+        self.assertEqual(exit_code, 2, reply)
+        self.assertEqual(reply["dispatch"]["status"], "READY")
+        self.assertIn("non-reaping", reply["error"])
+        self.assert_no_worker(reply)
+
+    def enlarge_packet(self):
         predecessor = "prerequisite-" + "S" * (1024 * 1024)
         self.state["slices"][0]["id"] = predecessor
         self.item["depends_on"] = [predecessor]
         self.item["prerequisites"] = {predecessor: self.precondition}
+
+    @unittest.skipUnless(CAN_OWN_WORKER_GROUP, "requires POSIX process-group ownership")
+    def test_packet_larger_than_pipe_can_time_out_when_worker_does_not_read(self):
+        self.enlarge_packet()
         self.approve_proof()
         self.artifact("idle.py", """
 from pathlib import Path
@@ -649,7 +667,7 @@ sleep(5)
         self.assertIs(reply["timed_out"], True)
         self.assertEqual(reply["worker_exit"], -signal.SIGKILL)
 
-    def invoke_with_descendant(self, mode, expected_exit):
+    def invoke_with_descendant(self, mode, expected_exit, timeout="1.5"):
         self.approve_proof()
         self.checkpoint.write_text(json.dumps(self.state))
         self.artifact("descendant.py", """
@@ -686,49 +704,108 @@ while not Path("release-descendant").exists() and monotonic() < deadline:
         started = self.root / "descendant-started"
         release = self.root / "release-descendant"
         late_write = self.root / "descendant-late-write"
-        timeout = "1.5" if mode == "timeout" else "6"
         args = self.command() + ["--timeout", timeout, "--worker",
                                  sys.executable, "parent.py", mode]
-        process = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        try:
-            deadline = time.monotonic() + 4
-            while not started.exists() and time.monotonic() < deadline:
-                time.sleep(0.01)
-            self.assertTrue(started.exists(), "nested worker never started")
-            if mode == "interrupt":
-                process.send_signal(signal.SIGTERM)
-            exit_code = process.wait(timeout=4)
+        with (self.root / "invoke.stdout").open("w+", encoding="utf-8") as output:
+            process = subprocess.Popen(args, stdout=output, stderr=subprocess.PIPE, text=True)
             try:
-                stdout, stderr = process.communicate(timeout=1)
-            except subprocess.TimeoutExpired:
+                deadline = time.monotonic() + 4
+                while not started.exists() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue(started.exists(), "nested worker never started")
+                if mode == "interrupt":
+                    process.send_signal(signal.SIGTERM)
+                exit_code = process.wait(timeout=4)
+                try:
+                    _, stderr = process.communicate(timeout=1)
+                except subprocess.TimeoutExpired:
+                    release.touch()
+                    process.communicate(timeout=3)
+                    self.fail(f"stderr remained open after helper exit; late write={late_write.exists()}")
                 release.touch()
-                process.communicate(timeout=3)
-                self.fail(f"stderr remained open after helper exit; late write={late_write.exists()}")
-            release.touch()
-            self.assertFalse(late_write.exists())
-            self.assertEqual(exit_code, expected_exit, stderr)
-            self.assertIn("descendant started", stderr)
-            return json.loads(stdout) if stdout else None
-        finally:
-            release.touch()
-            if process.poll() is None:
-                process.kill()
-            process.communicate(timeout=4)
+                self.assertFalse(late_write.exists())
+                self.assertIn("descendant started", stderr)
+                output.seek(0)
+                stdout = output.read()
+                reply = json.loads(stdout) if stdout else {}
+                self.assertEqual(exit_code, expected_exit,
+                                 f"worker_exit={reply.get('worker_exit')}, timed_out={reply.get('timed_out')}")
+                return reply
+            finally:
+                release.touch()
+                if process.poll() is None:
+                    process.kill()
+                process.communicate(timeout=4)
 
-    @unittest.skipUnless(os.name == "posix", "invoke requires POSIX process groups")
+    @unittest.skipUnless(CAN_OWN_WORKER_GROUP, "requires POSIX process-group ownership")
     def test_completed_worker_cleans_up_descendant_and_releases_inherited_capture(self):
         reply = self.invoke_with_descendant("complete", 0)
         self.assertEqual(reply["worker_exit"], 0)
 
-    @unittest.skipUnless(os.name == "posix", "invoke requires POSIX process groups")
+    @unittest.skipUnless(CAN_OWN_WORKER_GROUP, "requires POSIX process-group ownership")
+    def test_completed_worker_with_large_packet_does_not_wait_for_descendant_stdin(self):
+        self.enlarge_packet()
+        reply = self.invoke_with_descendant("complete", 0)
+        self.assertGreater(len(json.dumps(reply["dispatch"])), 1024 * 1024)
+        self.assertEqual(reply["worker_exit"], 0)
+        self.assertFalse(reply.get("timed_out", False))
+
+    @unittest.skipUnless(CAN_OWN_WORKER_GROUP, "requires POSIX process-group ownership")
+    def test_group_cleanup_occurs_while_real_completed_worker_is_still_waitable(self):
+        self.approve_proof()
+        packet = loop.dispatch(self.state, self.root, "S2", "tasks.md")
+        self.artifact("pid.py", """
+from pathlib import Path
+import os
+Path("child.pid").write_text(str(os.getpid()))
+""")
+        observations = []
+        killpg = os.killpg
+
+        def observe_cleanup(group, signum):
+            try:
+                live_lookup = os.waitid(os.P_PID, group, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            except ChildProcessError:
+                observations.append(None)
+            else:
+                observations.append(live_lookup)
+                killpg(group, signum)
+
+        with patch.object(os, "killpg", side_effect=observe_cleanup):
+            reply, exit_code = loop.invoke(packet, self.root, [sys.executable, "pid.py"], 5.0)
+        self.assertEqual(exit_code, 0, reply)
+        self.assertEqual(reply["worker_exit"], 0)
+        actual_pid = int((self.root / "child.pid").read_text())
+        self.assertEqual(len(observations), 1)
+        self.assertIsNotNone(observations[0], "completed worker was reaped before group cleanup")
+        self.assertEqual((observations[0].si_pid, observations[0].si_status), (actual_pid, 0))
+
+    @unittest.skipUnless(CAN_OWN_WORKER_GROUP, "requires POSIX process-group ownership")
+    def test_ignored_sigchld_does_not_launch_and_autoreap_worker(self):
+        self.approve_proof()
+        self.checkpoint.write_text(json.dumps(self.state))
+        wrapper = ("import runpy, signal, sys\n"
+                   "signal.signal(signal.SIGCHLD, signal.SIG_IGN)\n"
+                   "sys.argv = sys.argv[1:]\n"
+                   "runpy.run_path(sys.argv[0], run_name='__main__')")
+        command = [sys.executable, "-c", wrapper, *self.command()[1:],
+                   "--timeout", "5", "--worker", sys.executable, "child.py", "0"]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=8)
+        self.assertEqual(result.returncode, 2, result.stderr or result.stdout)
+        reply = json.loads(result.stdout)
+        self.assertEqual(reply["dispatch"]["status"], "READY")
+        self.assertIn("SIGCHLD", reply["error"])
+        self.assert_no_worker(reply)
+
+    @unittest.skipUnless(CAN_OWN_WORKER_GROUP, "requires POSIX process-group ownership")
     def test_timed_out_worker_cleans_up_descendant_and_releases_inherited_capture(self):
         reply = self.invoke_with_descendant("timeout", 1)
         self.assertIs(reply["timed_out"], True)
         self.assertEqual(reply["worker_exit"], -signal.SIGKILL)
 
-    @unittest.skipUnless(os.name == "posix", "invoke requires POSIX process groups")
+    @unittest.skipUnless(CAN_OWN_WORKER_GROUP, "requires POSIX process-group ownership")
     def test_sigterm_cleans_up_descendant_and_releases_inherited_capture(self):
-        self.invoke_with_descendant("interrupt", -signal.SIGTERM)
+        self.invoke_with_descendant("interrupt", -signal.SIGTERM, timeout="6")
 
 
 if __name__ == "__main__":

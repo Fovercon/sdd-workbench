@@ -93,12 +93,12 @@ the angle-bracket values with the actual hashes and identity.
 ## Invoke one authorized worker
 
 Use `invoke` in a checkpoint-backed RUN with a callable worker and POSIX
-process-group support. Supply the worker program and arguments from the
+process-group support, non-reaping `waitid` lookup, and the default
+`SIGCHLD` disposition. Supply the worker program and arguments from the
 current controller's authorization. Place `--worker` last among the helper
 options. Every following argument belongs to the worker. Give `--timeout`
-a finite positive number of seconds up to 2,000,000. This bound fits the POSIX
-polling interval. An out-of-range value returns `INVALID` and exit 2 before
-launch.
+a finite positive number of seconds up to 2,000,000. An out-of-range value
+returns `INVALID` and exit 2 before launch.
 
 ```bash
 python3 /path/to/sdd-workflow-router/scripts/sdd_loop.py invoke /path/to/project/loop.json --root /path/to/project --slice S02 --card design/tasks.md --timeout 120 --worker /path/to/authorized-worker
@@ -112,11 +112,12 @@ EOF. Both worker output streams go to the helper's stderr. The helper writes
 one compact JSON result to stdout.
 
 The worker should wait for its required work before exiting. The helper
-terminates remaining processes in the owned group when the direct worker
-completes, times out, or the helper receives SIGINT or SIGTERM. Signal
-interruption exits with the original signal after cleanup. The ownership
-boundary is the new process group. Detached groups and sessions are managed
-by their respective owners.
+checks whether the direct worker has exited while delivering the packet,
+even if a descendant still holds stdin open. On completion, timeout, SIGINT,
+or SIGTERM, the helper signals the owned group before reaping the direct
+worker. Signal interruption exits with the original signal after cleanup.
+The ownership boundary is the new process group. Detached groups and
+sessions are managed by their respective owners.
 
 | Result field | Meaning |
 |---|---|
@@ -128,9 +129,9 @@ by their respective owners.
 
 Exit 0 means the gate was ready and the worker exited 0 within the invocation.
 Exit 1 means the gate blocked, the worker exited nonzero, or the worker timed
-out. Exit 2 means invalid input or launch failure, including a ready gate on
-a host without POSIX process-group support. Argument syntax errors use the
-CLI usage diagnostic on stderr.
+out. Exit 2 means invalid input or launch failure, including a ready gate
+in an environment without the required process-group and child-lookup
+support. Argument syntax errors use the CLI usage diagnostic on stderr.
 
 The gate covers launches through this entry point. When the worker is only
 available through a native interface or `invoke` is unavailable on the host,

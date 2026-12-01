@@ -6,12 +6,13 @@ import json
 import os
 from pathlib import Path
 import re
+import selectors
 import signal
 import subprocess
 import sys
+import time
 
 
-# POSIX poll() expects a signed millisecond interval.
 MAX_WORKER_TIMEOUT = 2_000_000
 
 
@@ -363,43 +364,81 @@ def dispatch(state, root, slice_id, card_path):
     return {**reply, "status": "READY"}
 
 
+def observe_worker_exit(pid):
+    return os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+
+
+def worker_timed_out(worker, payload, timeout):
+    deadline = time.monotonic() + timeout
+    pending = memoryview(payload)
+    fd = worker.stdin.fileno()
+    os.set_blocking(fd, False)
+    with selectors.DefaultSelector() as selector:
+        selector.register(fd, selectors.EVENT_WRITE)
+        # Descendants can hold stdin open after the worker has exited.
+        while observe_worker_exit(worker.pid) is None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return True
+            if not selector.select(min(remaining, 0.05)):
+                continue
+            try:
+                written = os.write(fd, pending)
+            except BlockingIOError:
+                continue
+            except BrokenPipeError:
+                written = len(pending)
+            pending = pending[written:]
+            if not pending:
+                selector.unregister(fd)
+                worker.stdin.close()
+    return False
+
+
 def invoke(packet, root, argv, timeout):
     reply = {"dispatch": packet, "worker_started": False, "worker_exit": None}
     if packet["status"] != "READY":
         return reply, 1 if packet["status"] == "BLOCKED" else 2
-    if os.name != "posix":
-        reply["error"] = "Worker invocation requires POSIX process groups"
+    required = ("killpg", "set_blocking", "waitid", "P_PID", "WEXITED", "WNOHANG", "WNOWAIT")
+    if os.name != "posix" or any(getattr(os, name, None) is None for name in required):
+        reply["error"] = "Worker invocation requires POSIX process groups and non-reaping child lookup"
+        return reply, 2
+    if signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL:
+        reply["error"] = "Worker invocation requires the default SIGCHLD disposition"
         return reply, 2
 
     interruption = None
-    communicating = False
+    waiting = False
 
     def interrupt(signum, _frame):
         nonlocal interruption
         if interruption is None:
             interruption = signum
-            if communicating:
+            if waiting:
                 raise KeyboardInterrupt
 
     # Defer an interruption during spawn until the helper owns the new group.
     handlers = {signum: signal.signal(signum, interrupt)
                 for signum in (signal.SIGINT, signal.SIGTERM)}
     try:
+        try:
+            observe_worker_exit(os.getpid())
+        except ChildProcessError:
+            pass  # The helper has no claim on its own PID as a child.
         payload = json.dumps(packet, separators=(",", ":")).encode("utf-8")
         with subprocess.Popen(argv, cwd=root, stdin=subprocess.PIPE, stdout=sys.stderr,
                               stderr=sys.stderr, start_new_session=True) as worker:
             reply["worker_started"] = True
             try:
                 try:
-                    communicating = True
-                    if interruption is None:
-                        worker.communicate(input=payload, timeout=timeout)
+                    waiting = True
+                    if interruption is None and worker_timed_out(worker, payload, timeout):
+                        reply["timed_out"] = True
                 finally:
-                    communicating = False
-            except subprocess.TimeoutExpired:
-                reply["timed_out"] = True
+                    waiting = False
             finally:
-                # A finished group leader can leave descendants holding stderr.
+                # Retain the leader PID through the group signal, even after exit.
+                observe_worker_exit(worker.pid)
                 try:
                     os.killpg(worker.pid, signal.SIGKILL)
                 except ProcessLookupError:
