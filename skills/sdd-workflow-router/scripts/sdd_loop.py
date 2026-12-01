@@ -24,16 +24,17 @@ def digest(value):
 def project_path(root, name):
     try:
         project = root.resolve()
-        candidate = project / name
-        try:
-            path = candidate.resolve(strict=True)
-        except FileNotFoundError:
-            # A planned artifact may not exist yet. Still check its resolved location.
-            path = candidate.resolve()
-    except (RuntimeError, OSError) as error:
-        if isinstance(error, OSError) and error.errno != errno.ELOOP:
-            raise
+        path = (project / name).resolve()
+    except RuntimeError as error:
         raise ValueError(f"Unresolvable project path: {name}") from error
+    # Python 3.13 removed the symlink-loop check from non-strict Path.resolve().
+    if sys.version_info >= (3, 13):
+        try:
+            path.stat()
+        except OSError as error:
+            # Windows reports ERROR_CANT_RESOLVE_FILENAME for a symlink loop.
+            if error.errno == errno.ELOOP or getattr(error, "winerror", None) == 1921:
+                raise ValueError(f"Unresolvable project path: {name}") from error
     if Path(name).is_absolute() or not path.is_relative_to(project):
         raise ValueError(f"Path outside project: {name}")
     return path

@@ -725,12 +725,12 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.log.write_text(text.removesuffix('```\n'), encoding='utf-8')
         with self.doc.open('a', encoding='utf-8') as stream:
             stream.write('[missing](../my%20trace.md#sdd-check-absent)\n'
-                         '[missing file](../gone|file.md#sdd-check-original)\n'
+                         '[missing file](../gone.md#section|detail)\n'
                          '[bad](../../outside.md#sdd-check-original)\n'
                          '[unsupported](\nmissing.md)\n')
         report = self.report(rc=2)
         rows = self.review_table_rows(report)
-        self.assertTrue(any(r'../gone\|file.md' in row[1] and '**MISSING_FILE**' == row[2] for row in rows))
+        self.assertIn(('Saved reference', r'`../gone.md#section\|detail`', '**MISSING_FILE**', '—'), rows)
         for token in ('UNVERIFIED', 'INVALID', 'Evidence digest mismatch', 'INCOMPLETE',
                       'MISSING_ANCHOR', 'MISSING_FILE', 'Reference escapes project', 'UNSUPPORTED'):
             self.assertIn(token, report)
@@ -763,7 +763,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
 
     def test_report_refuses_symlink_link_origin(self):
         outside = self.root.parent / 'outside.md'
-        outside.write_text('# External\n', encoding='utf-8')
+        outside.write_bytes(b'# External\n')
         origin = self.root / 'design/review.md'
         try:
             origin.symlink_to(outside)
