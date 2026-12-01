@@ -37,6 +37,10 @@ After each actor finishes, independently run the final checker and inspect its
 actual report. An evaluator's checker invocation is evidence about the artifact,
 not proof that the actor ran the check. Exercise tampered facts, required-source
 drift, broken references and negative selections on separate authorized copies.
+With changed sources, check an accurate negative table and a copy with only
+its historical exit altered. Both must remain blocked for current identity.
+Only the accurate table may return `facts_match: true` and support its
+independently established historical scope. Both checks preserve report bytes.
 Test same-file inputs after removing their original citations, source/report
 aliases, damaged records, code-example markers and case-insensitive aliases;
 unsafe writes must leave original bytes intact. A stale or invalid artifact must

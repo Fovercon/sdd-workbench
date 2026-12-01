@@ -134,6 +134,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
 """
         result = self.invoke(args[:2] + ['-c', code] + args[2:] + ['--check'])
         self.assertEqual(result['status'], 'MATCH')
+        self.assertIs(result.get('facts_match'), True)
         self.assertFalse(result['updated'])
         self.assertEqual(self.doc.read_bytes(), expected)
 
@@ -142,12 +143,14 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         report = self.root / 'design/review.md'
         result = self.invoke(self.publish_command(check=True), 1)
         self.assertEqual(result['status'], 'STALE')
+        self.assertIs(result.get('facts_match'), False)
         self.assertFalse(report.exists())
         self.invoke(self.publish_command())
         tampered = report.read_bytes().replace(b'Historical child exit `0`', b'Historical child exit `9`')
         report.write_bytes(tampered)
         result = self.invoke(self.publish_command(check=True), 1)
         self.assertEqual(result['status'], 'STALE')
+        self.assertIs(result.get('facts_match'), False)
         self.assertEqual(report.read_bytes(), tampered)
 
     def test_publish_retains_historical_exit_and_updates_blocked_facts_on_source_drift(self):
@@ -164,7 +167,16 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertIn(b'`jobs.py` CHANGED', report.read_bytes())
         self.assertIn(b'Historical child exit `0`', report.read_bytes())
         self.assertIn(b'**BLOCKED**', report.read_bytes())
-        self.assertEqual(self.invoke(self.publish_command(check=True), 1)['status'], 'BLOCKED')
+        exact = report.read_bytes()
+        tampered = exact.replace(b'Historical child exit `0`', b'Historical child exit `99`', 1)
+        for facts, expected in ((exact, True), (tampered, False)):
+            with self.subTest(facts_match=expected):
+                report.write_bytes(facts)
+                result = self.invoke(self.publish_command(check=True), 1)
+                self.assertEqual(result['status'], 'BLOCKED')
+                self.assertEqual(result['current_selection']['status'], 'BLOCKED')
+                self.assertEqual(report.read_bytes(), facts)
+                self.assertIs(result.get('facts_match'), expected)
 
     def test_publish_invalid_record_updates_diagnostic_and_stays_nonzero(self):
         self.add_link(self.record())
@@ -174,11 +186,13 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.log.write_bytes(self.log.read_bytes().replace(b'print(\'ok\')', b'print(\'no\')'))
         result = self.invoke(self.publish_command(check=True), 2)
         self.assertEqual(result['current_selection']['status'], 'INVALID')
+        self.assertIs(result.get('facts_match'), False)
         self.assertEqual(report.read_bytes(), old)
         result = self.invoke(self.publish_command(), 2)
         self.assertTrue(result['updated'])
         self.assertIn(b'Evidence digest mismatch', report.read_bytes())
         self.assertNotIn(b'**CONFIRMED**', report.read_bytes())
+        self.assertIs(self.invoke(self.publish_command(check=True), 2).get('facts_match'), True)
 
     def test_publish_ignores_its_own_links_when_original_citation_is_removed(self):
         original = self.record()
@@ -223,6 +237,29 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.log.write_bytes(self.log.read_bytes().replace(b'"id":"s01-different"', b'"id":"s01-tampered!"'))
         self.assertFalse(self.invoke(self.publish_command(), 2)['updated'])
         self.assertEqual(report.read_bytes(), source)
+
+    def test_publish_rejects_unsupported_citation_before_touching_declared_source(self):
+        report = self.root / 'design/review.md'
+        source = b'# Tested report\r\n'
+        report.write_bytes(source)
+        if os.name != 'nt':
+            report.chmod(0o640)
+        mode = stat.S_IMODE(report.stat().st_mode)
+        cited = self.record(options=('--source', 'design/review.md'))
+        multiline = cited['link'].replace('](', '](\n', 1)
+        good = self.record('s01-other')['link']
+        for prefix in ('', '[ordinary](../jobs.py)\n' + good + '\n'):
+            self.doc.write_text(prefix + multiline + '\n', encoding='utf-8')
+            for check in (True, False):
+                with self.subTest(mixed=bool(prefix), check=check):
+                    report.write_bytes(source)
+                    result = self.invoke(self.publish_command(check=check), 2)
+                    self.assertEqual(report.read_bytes(), source)
+                    self.assertEqual(stat.S_IMODE(report.stat().st_mode), mode)
+                    self.assertEqual(result['status'], 'INVALID')
+                    self.assertFalse(result['updated'])
+                    self.assertIsNone(result['current_selection'])
+                    self.assertNotIn('facts_match', result)
 
     def test_publish_protects_declared_sources_of_ambiguous_records(self):
         report = self.root / 'design/review.md'

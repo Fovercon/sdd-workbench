@@ -229,14 +229,20 @@ together.
   finds missing or changed facts with otherwise confirmed selection.
 - Exit 2 reports `INVALID` for reference, path or report layout errors.
 
+On a completed `--check`, `facts_match` is true when the saved managed table
+matches the recomputed table byte for byte and false when it differs or is
+missing. This comparison applies to every selection, including `BLOCKED` and
+`INVALID`. Errors that prevent a safe comparison omit the field, as do write
+operations. Assess selection and coverage separately.
+
 `updated` identifies an actual replacement. An explicit publish can refresh
 the negative facts for a blocked or invalid reference check. It refuses
 unreadable input, unsafe report paths, record logs, declared sources of linked
 records, and damaged markers or markers inside code or raw HTML. An archive
 with a generated record heading recognized by `verify` is protected even
 when the input cites another log. Source protection includes aliased paths.
-If damage prevents establishing a linked record's
-declared sources, the helper returns `INVALID` and leaves the report intact.
+If record damage or unsupported link syntax prevents establishing linked
+sources, both commands return `INVALID` and leave the report intact.
 The helper stages the replacement in the report directory and checks for
 changes to the destination before renaming. File identities reflect individual
 reads. Each check opens files for reading only.

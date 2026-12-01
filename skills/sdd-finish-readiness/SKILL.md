@@ -84,11 +84,11 @@ The readiness baseline must identify the same content that convergence reviewed.
 When the convergence report contains a helper-managed evidence block, the
 controller rechecks it using the report's recorded facts input and
 [`publish --check`](../sdd-implement-slice/references/evidence-records.md).
-This is read-only: use the helper's own exit status and structured result, then
-assess the contract and target gates below. A stale/altered block or unsupported
-current-identity claim returns to convergence. An exact negative block can still
-truthfully document historical evidence: assess its stated scope under project
-policy, without inventing a current identity or discarding valid older assertions.
+Read the helper's own exit status and structured result. Return to convergence
+if `facts_match` is false or absent, or if the report claims a current identity
+the selection cannot support. A negative selection with `facts_match: true`
+can support only the historical scope established by its individual records.
+Assess that scope, contract coverage and target gates under project policy.
 Report repair belongs to its authorized owner. Missing helper support requires
 the project's established evidence check and an explicit limit.
 

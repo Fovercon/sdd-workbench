@@ -457,7 +457,10 @@ def verify(root, document, *, document_text=None, protected_paths=None):
             text = document_text if name == document and document_text is not None else read_markdown(root, name)
             docs[name] = text, markdown(text)
         return docs[name]
-    results = list(doc(document)[1][5])
+    unsupported = doc(document)[1][5]
+    if protected_paths is not None and unsupported:
+        raise ValueError('Could not establish linked sources: ' + unsupported[0]['error'])
+    results = list(unsupported)
     unresolved = []
     for target in doc(document)[1][1]:
         row = {'target':target}
@@ -831,8 +834,11 @@ def publish(root, args):
         check_report_version(root, name, previous, parent)
     if not args.check and code == 0:
         status = 'PUBLISHED'
-    return {'status':status, 'report':name, 'current_selection':selection,
-            'updated':changed and not args.check}, code
+    result = {'status':status, 'report':name, 'current_selection':selection,
+              'updated':changed and not args.check}
+    if args.check:
+        result['facts_match'] = not changed
+    return result, code
 
 
 def snapshot(root, names):
