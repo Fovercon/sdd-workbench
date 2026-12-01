@@ -92,7 +92,8 @@ the angle-bracket values with the actual hashes and identity.
 ## Current prerequisite proof
 
 The controller confirms the card is current and records actual implementation
-authorization in `card.authorized`. For each direct dependency, include the
+authorization in `card.authorized`. Existing mission authorization covering this
+card suffices; this field records that authority. For each direct dependency, include the
 production, test and fixture paths relevant to the capability consumed by this
 card in `required_sources`. Keep each dependency's scope separate. An independent
 slice can omit `prerequisites` or use an empty object. The card's planned new
