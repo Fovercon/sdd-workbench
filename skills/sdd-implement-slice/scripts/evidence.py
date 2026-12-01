@@ -681,10 +681,7 @@ def verification_report(root, document, origin, data):
 
 def facts_bounds(text):
     visible = set()
-    heads, _, _, fence, comment, _ = markdown(text, fact_markers=visible)
-    lines = text.split('\n')
-    if any(anchor.startswith(PREFIX) and lines[i].rstrip('\r') == f'## {anchor}' for i, anchor in heads):
-        raise ValueError('Refusing to publish into a record log')
+    _, _, _, fence, comment, _ = markdown(text, fact_markers=visible)
     marks = [(i, line) for i, line in enumerate(re.finditer(r'[^\n]*\n|[^\n]+$', text))
              if FACTS_MARKER.search(line[0])]
     if not marks:
@@ -789,6 +786,12 @@ def publish(root, args):
     if previous is not None:
         with opened(root, name) as stream:
             text = stream.read().decode('utf-8')
+        # The verifier can recognize a record inside an HTML-wrapped archive.
+        if f'## {PREFIX}' in text:
+            lines = text.split('\n')
+            heads = markdown(text)[0]
+            if any(anchor.startswith(PREFIX) and lines[i].rstrip('\r') == f'## {anchor}' for i, anchor in heads):
+                raise ValueError('Refusing to publish into a record log')
     bounds = facts_bounds(text)
     input_info = checked_stat(root, document)
     same_document = previous is not None and os.path.samestat(input_info, previous)

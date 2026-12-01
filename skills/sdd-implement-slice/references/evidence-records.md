@@ -232,8 +232,10 @@ together.
 `updated` identifies an actual replacement. An explicit publish can refresh
 the negative facts for a blocked or invalid reference check. It refuses
 unreadable input, unsafe report paths, record logs, declared sources of linked
-records, and damaged markers or markers inside code or raw HTML. Source
-protection includes aliased paths. If damage prevents establishing a linked record's
+records, and damaged markers or markers inside code or raw HTML. An archive
+with a generated record heading recognized by `verify` is protected even
+when the input cites another log. Source protection includes aliased paths.
+If damage prevents establishing a linked record's
 declared sources, the helper returns `INVALID` and leaves the report intact.
 The helper stages the replacement in the report directory and checks for
 changes to the destination before renaming. File identities reflect individual

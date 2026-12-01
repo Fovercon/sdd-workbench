@@ -299,6 +299,25 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.invoke(self.publish_command(orphan.name), 2)
         self.assertEqual(orphan.read_bytes(), original)
 
+    def test_publish_preserves_unlinked_html_wrapped_record_log(self):
+        record = self.record()
+        archive = self.root / 'archived.md'
+        original = b'<details>\n\n' + self.log.read_bytes() + b'\n</details>\n'
+        archive.write_bytes(original)
+        self.doc.write_text('[passing check](../archived.md#sdd-check-s01-red-v1)\n', encoding='utf-8')
+        self.assertEqual(self.select('auto')['current_selection']['status'], 'CONFIRMED')
+
+        self.doc.write_text(record['link'] + '\n', encoding='utf-8')
+        for check in (True, False):
+            with self.subTest(check=check):
+                result = subprocess.run(self.publish_command(archive.name, check=check),
+                                        capture_output=True, timeout=12)
+                self.assertEqual(archive.read_bytes(), original)
+                self.assertEqual(result.returncode, 2, (result.stdout, result.stderr))
+                data = json.loads(result.stdout)
+                self.assertEqual(data['status'], 'INVALID')
+                self.assertFalse(data['updated'])
+
     def test_publish_refuses_symlink_and_hardlink_targets(self):
         self.add_link(self.record())
         report = self.root / 'design/review.md'
