@@ -38,9 +38,9 @@
 - 返回 0 仅表示 gate READY 且实际 worker 退出 0，结果明确 `worker_started`、真实 `worker_exit` 和 dispatch；已知阻断/worker 非零或超时返回 1，无效输入/启动失败返回 2。不得写 checkpoint 或伪造 SLICE_DONE。
 - 审阅修正：invoke 的受控执行先支持 POSIX 会话/进程组；超时、中断及直接 worker 结束时回收该组的普通子进程，避免捕获管道被遗留子进程拖住或出现迟到写入。无法提供这项执行所有权的宿主在启动前返回 2，沿用只读 packet/native handoff；旧诊断仍跨平台。故意逃逸的新会话不在保证内，不增加通用沙箱或平台 job 管理器。
 
-- [ ] 写正向真实 child 读取 stdin/写见证，以及 stale/missing/card/authority/budget/invalid/independent-future、worker 非零/超时测试；观察新能力缺失造成 RED，日志保存在本轮外部目录。
-- [ ] 最小实现并运行目标 tests；原 helper 状态输出与 1e 基准兼容。
-- [ ] 独立任务审阅通过后提交本任务文件；根控制器后续更新 RUN 实际入口。
+- [x] 写正向真实 child 读取 stdin/写见证，以及 stale/missing/card/authority/budget/invalid/independent-future、worker 非零/超时测试；观察新能力缺失造成 RED，日志保存在本轮外部目录。
+- [x] 最小实现并运行目标 tests；原 helper 状态输出与 1e 基准兼容。
+- [x] 独立任务审阅通过后提交本任务文件；根控制器后续更新 RUN 实际入口。
 
 ## Task 2: 受管报告事实段
 
@@ -54,18 +54,18 @@
 - input==report 时先排除旧受管区再读取引用，不能自我续命。拒绝写原记录日志/任一 linked record 的 declared source、软/硬链接目标及损坏、重复、倒置或代码区内的 marker。
 - 使用同目录原子替换和目标变更检测；不宣称跨文件快照原子性或 OS 沙箱。纯只读检查不得创建目录、临时文件或 lock。
 
-- [ ] 写发布成功、只读检查、真实源漂移/篡改/负诊断、旧自引用、self-source、日志/别名、坏 marker、目标冲突及外部判断修改的行为测试；观察新能力缺失 RED。
-- [ ] 最小实现，运行 recorder 目标套件和旧三模式字节兼容对照。
-- [ ] 独立任务审阅通过后提交本任务文件。
+- [x] 写发布成功、只读检查、真实源漂移/篡改/负诊断、旧自引用、self-source、日志/别名、坏 marker、目标冲突及外部判断修改的行为测试；观察新能力缺失 RED。
+- [x] 最小实现，运行 recorder 目标套件和旧三模式字节兼容对照。
+- [x] 独立任务审阅通过后提交本任务文件。
 
 ## Task 3: 现有消费者接入
 
 **Files:** Router `SKILL.md` / `closed-loop-model.md`、Converge/Finish `SKILL.md` 与现有 artifact 模板、维护结果文件。
 
-- [ ] RUN 的适用 checkpoint Ready-card 入口使用 invoke 接受实际 worker 结果；没有 CLI worker 的宿主明确使用只读 packet handoff，披露强制边界，不伪造 API。
-- [ ] 对 bundled records 且报告写入已授权的 Converge，由控制器在判断段完成后直接 publish；Finish 在消费报告时 `publish --check`，最终修改后复核。纯只读/冻结报告/部分安装沿用已授权项目证据，保留限制。
-- [ ] 不复制整个 helper 手册、台账或命令日志；模板只容纳一个受管事实区和必要引用。
-- [ ] 独立整体代码与方法审阅，修复实际问题。
+- [x] RUN 的适用 checkpoint Ready-card 入口使用 invoke 接受实际 worker 结果；没有 CLI worker 的宿主明确使用只读 packet handoff，披露强制边界，不伪造 API。
+- [x] 对 bundled records 且报告写入已授权的 Converge，由控制器在判断段完成后直接 publish；Finish 在消费报告时 `publish --check`，最终修改后复核。纯只读/冻结报告/部分安装沿用已授权项目证据，保留限制。
+- [x] 不复制整个 helper 手册、台账或命令日志；模板只容纳一个受管事实区和必要引用。
+- [x] 独立整体代码与方法审阅，修复实际问题。
 
 ## Task 4: 行为验证和发布
 
