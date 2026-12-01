@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -56,6 +57,18 @@ class EvidenceTests(unittest.TestCase):
         self.assertFalse(result.stderr)
         self.assertTrue(result.stdout)
         return result.stdout.decode('utf-8')
+
+    def review_table_rows(self, report):
+        heading, separator, *rows = report.splitlines()
+        self.assertEqual(heading, '| Check | Exact command or source | Result | Currency / limitation |')
+        self.assertEqual(separator, '|---|---|---|---|')
+        cells = []
+        for row in rows:
+            self.assertTrue(row.startswith('| ') and row.endswith(' |'), row)
+            columns = re.split(r'(?<!\\)\|', row[2:-2])
+            self.assertEqual(len(columns), 4, row)
+            cells.append(tuple(cell.strip() for cell in columns))
+        return cells
 
     def add_link(self, result):
         with self.doc.open('a', encoding='utf-8') as f:
@@ -223,9 +236,10 @@ class EvidenceTests(unittest.TestCase):
         self.assertNotIn('omissions', error)
 
     def test_report_rebases_links_and_keeps_exits_and_current_paths(self):
-        self.log = self.root / 'trace é [a](b).md'
+        pipe = '|' if os.name != 'nt' else ''
+        self.log = self.root / f'trace é [a](b){pipe}.md'
         self.log.write_text('# Trace\n', encoding='utf-8')
-        special = 'input é [a](b) `tick`.txt'
+        special = f'input é [a](b) `tick`{pipe}.txt'
         (self.root / special).write_text('fixture', encoding='utf-8')
         old = self.record(
             code="from pathlib import Path; Path('child-runs.txt').open('a').write('ran\\n'); print('raw child stream')",
@@ -257,19 +271,24 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual((self.root / 'child-runs.txt').read_text(), 'ran\n')
         self.assertNotIn('raw child stream', report)
 
-        old_link = '../../trace%20%C3%A9%20%5Ba%5D%28b%29.md#sdd-check-s01-red-v1'
+        escaped_pipe = '%7C' if pipe else ''
+        old_link = f'../../trace%20%C3%A9%20%5Ba%5D%28b%29{escaped_pipe}.md#sdd-check-s01-red-v1'
         new_link = '../../other%20trace.md#sdd-check-s01-red-v1'
         self.assertEqual(report.count(f']({old_link})'), 1)
         self.assertEqual(report.count(f']({new_link})'), 1)
-        old_row, new_row = [row for row in report.splitlines() if '](' in row]
-        self.assertIn('Historical child exit `0`', old_row)
-        self.assertIn('`jobs.py` CHANGED', old_row)
-        self.assertIn('``input é [a](b) `tick`.txt`` MATCH', old_row)
-        self.assertIn('Historical child exit `7`', new_row)
-        self.assertIn('`jobs.py` MATCH', new_row)
-        self.assertIn('`test_jobs.py` MISSING', new_row)
+        old_row, new_row = self.review_table_rows(report)
+        self.assertIn(f']({old_link})', old_row[1])
+        self.assertIn('Historical child exit `0`', old_row[2])
+        self.assertIn('`jobs.py` CHANGED', old_row[3])
+        escaped_path = special.replace('|', r'\|')
+        self.assertIn(f'``{escaped_path}`` MATCH', old_row[3])
+        self.assertIn(f']({new_link})', new_row[1])
+        self.assertIn('Historical child exit `7`', new_row[2])
+        self.assertIn('`jobs.py` MATCH', new_row[3])
+        self.assertIn('`test_jobs.py` MISSING', new_row[3])
         self.assertNotIn('PASS', report)
-        receipt.write_text(report, encoding='utf-8')
+        receipt.write_text(f'# Review\n\n## Verification Evidence\n\n{report}\n## Evidence Limits and Unknowns\n',
+                           encoding='utf-8')
         reopened = self.invoke(full_args[:-1] + [origin])
         self.assertEqual([x['target'] for x in reopened['links']], [old_link, new_link])
         self.assertEqual([x['command_exit'] for x in reopened['links']], [0, 7])
@@ -301,10 +320,12 @@ class EvidenceTests(unittest.TestCase):
         self.log.write_text(text.removesuffix('```\n'), encoding='utf-8')
         with self.doc.open('a', encoding='utf-8') as stream:
             stream.write('[missing](../my%20trace.md#sdd-check-absent)\n'
-                         '[missing file](../gone.md#sdd-check-original)\n'
+                         '[missing file](../gone|file.md#sdd-check-original)\n'
                          '[bad](../../outside.md#sdd-check-original)\n'
                          '[unsupported](\nmissing.md)\n')
         report = self.report(rc=2)
+        rows = self.review_table_rows(report)
+        self.assertTrue(any(r'../gone\|file.md' in row[1] and '**MISSING_FILE**' == row[2] for row in rows))
         for token in ('UNVERIFIED', 'INVALID', 'Evidence digest mismatch', 'INCOMPLETE',
                       'MISSING_ANCHOR', 'MISSING_FILE', 'Reference escapes project', 'UNSUPPORTED'):
             self.assertIn(token, report)
@@ -316,6 +337,7 @@ class EvidenceTests(unittest.TestCase):
         self.assertIn('NO_LOCAL_REFERENCES', self.report(rc=2))
         self.doc.write_text('[ordinary](../my%20trace.md#existing-trace)\n', encoding='utf-8')
         ordinary = self.report()
+        self.review_table_rows(ordinary)
         self.assertIn('No linked check records', ordinary)
         self.assertNotIn('PASS', ordinary)
         self.assertNotIn('Historical child exit', ordinary)

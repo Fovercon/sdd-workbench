@@ -153,8 +153,9 @@ observation appear once. Reference and read diagnostics stay visible. Ordinary
 links alone produce no check rows. The exit code still describes the reference
 check. This output mode is separate from `--summary`.
 
-When authorized, insert the fragment into the existing review evidence
-section. The original record carries stdout, stderr and tested identities.
+When authorized, insert the four-column table into the existing
+`Verification Evidence` section. The original record carries stdout, stderr
+and tested identities.
 Retain project-required inline evidence and frozen bytes. The comparisons
 apply to the listed paths as read during verification. The reviewer judges
 current contract coverage, environment, and any fresh or independent checks

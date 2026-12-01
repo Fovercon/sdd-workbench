@@ -34,6 +34,8 @@ LINK_START = re.compile(r'(?<![!\\])\[[^\]\n]*\]\(')
 DEFINITION = re.compile(r'^ {0,3}\[([^\]\n]+)\]:[ \t]*' + DESTINATION +
                         r'(?:[ \t]+(?:"[^"]*"|\x27[^\x27]*\x27|\([^)]*\)))?[ \t]*$')
 SHA = re.compile(r'[a-f0-9]{64}\Z')
+REVIEW_TABLE_HEADER = ('| Check | Exact command or source | Result | Currency / limitation |',
+                       '|---|---|---|---|')
 
 
 def now():
@@ -449,6 +451,8 @@ def markdown_code(value):
     literal = ''.join(char if char.isprintable() else ascii(char)[1:-1] for char in str(value))
     # The link checker strips HTML comments before it identifies inline code.
     literal = literal.replace('<!--', r'\x3c!--') or '""'
+    # GFM splits table cells before parsing inline code.
+    literal = literal.replace('|', r'\|')
     width = max((len(run) for run in re.findall(r'`+', literal)), default=0) + 1
     fence = '`' * width
     if literal.strip() and (literal.startswith(('`', ' ')) or literal.endswith(('`', ' '))):
@@ -456,37 +460,40 @@ def markdown_code(value):
     return f'{fence}{literal}{fence}'
 
 
+def review_table_row(*cells):
+    return '| ' + ' | '.join(cells) + ' |'
+
+
 def verification_report(root, document, origin, data):
-    lines = []
+    lines = list(REVIEW_TABLE_HEADER)
     seen = set()
     if data['status'] != 'VERIFIED':
-        lines.extend((f'Reference check: **{data["status"]}**.', ''))
+        lines.append(review_table_row('Reference check', '—', f'**{data["status"]}**', '—'))
     for row in data['links']:
         history = row['history']
         if history == 'LINK_OK':
             continue
         if history != 'RECORDED':
-            line = f'- Reference {markdown_code(row["target"])}: **{history}**.'
-            if 'error' in row:
-                line += f' {markdown_code(row["error"])}'
-            lines.append(line)
+            error = markdown_code(row['error']) if 'error' in row else '—'
+            lines.append(review_table_row('Saved reference', markdown_code(row['target']), f'**{history}**', error))
             continue
         path, anchor = reference_location(document, urlsplit(row['target']))
         link = f'[{quote(path, safe="/")}#{anchor}]({record_url(root, path, origin, anchor)})'
         sources = ', '.join(f'{markdown_code(name)} {state}' for name, state in row['sources'].items())
         changes = ', '.join(map(markdown_code, row['source_changes'])) or 'none recorded'
-        line = (f'- {link}. Historical child exit {markdown_code(row["command_exit"])}. '
-                f'Current files compared with recorded start: {sources}. '
-                f'Recorded start/end differences: {changes}.')
+        currency = (f'Current files compared with recorded start: {sources}. '
+                    f'Recorded start/end differences: {changes}.')
         if 'source_errors' in row:
             diagnostics = ', '.join(f'{markdown_code(name)} {markdown_code(error)}'
                                     for name, error in row['source_errors'].items())
-            line += f' Read diagnostics: {diagnostics}.'
+            currency += f' Read diagnostics: {diagnostics}.'
+        result = f'Historical child exit {markdown_code(row["command_exit"])}'
+        line = review_table_row('Recorded check', link, result, currency)
         if line not in seen:
             lines.append(line)
             seen.add(line)
     if not seen:
-        lines.append('No linked check records to report.')
+        lines.append(review_table_row('Recorded checks', '—', 'No linked check records to report.', '—'))
     return '\n'.join(lines)
 
 
@@ -687,7 +694,8 @@ def main():
     except (OSError, ValueError, UnicodeError) as exc:
         data, status = {'status':'ERROR','error':str(exc)}, 2
         if report_origin is not None:
-            report = f'Reference check: **ERROR**. {markdown_code(exc)}'
+            report = '\n'.join((*REVIEW_TABLE_HEADER, review_table_row('Reference check', '—', '**ERROR**',
+                                                                      markdown_code(exc))))
     if report is None:
         print(json.dumps(data, ensure_ascii=True))
     else:
