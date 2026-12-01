@@ -81,8 +81,8 @@ The readiness baseline must identify the same content that convergence reviewed.
 
 ### 3. Confirm convergence entry conditions
 
-When the convergence report contains a helper-managed evidence block, the
-controller rechecks it using the report's recorded facts input and
+When the convergence report contains a helper-managed evidence block, recheck
+it before deciding readiness, using the report's recorded facts input and
 [`publish --check`](../sdd-implement-slice/references/evidence-records.md).
 Read the helper's own exit status and structured result. Return to convergence
 if `facts_match` is false or absent, or if the report claims a current identity
