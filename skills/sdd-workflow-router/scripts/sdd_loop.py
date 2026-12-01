@@ -4,17 +4,26 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 
 
 def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def file_hash(root, name):
-    path = (root / name).resolve()
-    if Path(name).is_absolute() or not path.is_relative_to(root.resolve()):
+def project_path(root, name):
+    try:
+        project = root.resolve()
+        path = (project / name).resolve()
+    except RuntimeError as error:
+        raise ValueError(f"Unresolvable project path: {name}") from error
+    if Path(name).is_absolute() or not path.is_relative_to(project):
         raise ValueError(f"Path outside project: {name}")
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    return path
+
+
+def file_hash(root, name):
+    return hashlib.sha256(project_path(root, name).read_bytes()).hexdigest()
 
 
 def artifact_current(root, ref):
@@ -90,7 +99,7 @@ def identities(state, root):
     contracts = {k: file_hash(root, v["path"]) if v else None for k, v in state["contracts"].items()}
     contract = digest(contracts)
     source = {p: file_hash(root, p) for p in state["source_files"]}
-    baseline = digest({"contract": contract, "source": source})
+    baseline = source_identity(contract, source)
     delivery = state["mission"]["delivery"]
     return {
         "contract": contract,
@@ -100,10 +109,15 @@ def identities(state, root):
     }
 
 
-def _route(state, root):
-    validate(state)
-    def result(action, reason, **extra):
-        return {"action": action, "reason": reason, **extra}
+def source_identity(contract, sources):
+    return digest({"contract": contract, "source": sources})
+
+
+def result(action, reason, **extra):
+    return {"action": action, "reason": reason, **extra}
+
+
+def before_slices(state, root):
     mission = state["mission"]
     if not mission["continuous"]:
         return result("STOP_AUTHORITY", "Continuous execution is not authorized")
@@ -125,15 +139,28 @@ def _route(state, root):
             return result(action, f"{name} quality gate incomplete")
         if name == "plan" and ref["basis"] == "DELEGATED_TECHNICAL" and not mission["technical_delegation"]:
             return result("STOP_DECISION", "Plan choices exceed technical delegation")
+
+
+def acceptance_complete(state):
+    return set().union(*(set(item["acceptance"]) for item in state["slices"])) == set(state["mandatory"])
+
+
+def closed(item, root, contract):
+    receipt = item.get("receipt") or {}
+    return item["done"] and receipt.get("contract") == contract and artifact_current(root, receipt.get("report"))
+
+
+def _route(state, root):
+    validate(state)
+    stop = before_slices(state, root)
+    if stop:
+        return stop
+    mission = state["mission"]
     ids = identities(state, root)
     slices = state["slices"]
-    if not slices or set().union(*(set(s["acceptance"]) for s in slices)) != set(state["mandatory"]):
+    if not acceptance_complete(state):
         return result("PLAN", "Slices do not cover the entire mandatory scope")
-    done = set()
-    for item in slices:
-        receipt = item.get("receipt") or {}
-        if item["done"] and receipt.get("contract") == ids["contract"] and artifact_current(root, receipt.get("report")):
-            done.add(item["id"])
+    done = {item["id"] for item in slices if closed(item, root, ids["contract"])}
     # A historical done claim cannot outrun its current prerequisites.
     for item in slices:
         if item["id"] in done and not set(item["depends_on"]) <= done:
@@ -183,28 +210,177 @@ def _route(state, root):
     return result("COMPLETE", "All recorded gates and verified delivery are current", **ids)
 
 
+def budget_exhausted(state):
+    budget = state["budget"]
+    return budget["steps"] >= budget["max_steps"] or budget["no_progress"] >= budget["max_no_progress"]
+
+
 def route(state, root):
     output = _route(state, root)
-    budget = state["budget"]
-    if output["action"] != "COMPLETE" and (budget["steps"] >= budget["max_steps"] or budget["no_progress"] >= budget["max_no_progress"]):
+    if output["action"] != "COMPLETE" and budget_exhausted(state):
         return {"action": "STOP_BUDGET", "reason": "Execution or no-progress budget exhausted", "pending": output}
     return output
 
 
+def valid_reference(root, ref):
+    require(isinstance(ref, dict), "Malformed artifact reference")
+    require(isinstance(ref.get("path"), str) and bool(ref["path"]), "Missing artifact path")
+    require(isinstance(ref.get("sha256"), str) and re.fullmatch("[0-9a-f]{64}", ref["sha256"]),
+            "Invalid artifact fingerprint")
+    project_path(root, ref["path"])
+
+
+def dispatch_closed(item, root, contract):
+    receipt = item.get("receipt")
+    if receipt is not None:
+        require(isinstance(receipt, dict), "Malformed slice receipt")
+        if receipt.get("report") is not None:
+            valid_reference(root, receipt["report"])
+    return closed(item, root, contract)
+
+
+def missing_closure(item, slices, root, contract):
+    pending = list(reversed(item["depends_on"]))
+    seen = set()
+    while pending:
+        dependency = pending.pop()
+        if dependency not in seen:
+            prior = slices[dependency]
+            if not dispatch_closed(prior, root, contract):
+                return dependency
+            seen.add(dependency)
+            pending.extend(reversed(prior["depends_on"]))
+    return None
+
+
+def prerequisite_proof(root, edge, acceptance, contract):
+    require(isinstance(edge, dict), "Malformed prerequisite")
+    consumed = edge.get("required_acceptance", acceptance)
+    require(isinstance(consumed, list) and bool(consumed)
+            and all(isinstance(item, str) and item for item in consumed)
+            and len(set(consumed)) == len(consumed) and set(consumed) <= set(acceptance),
+            "Invalid consumed prerequisite acceptance")
+    required = edge.get("required_sources", [])
+    require(isinstance(required, list) and all(isinstance(p, str) and p for p in required)
+            and len(set(required)) == len(required), "Invalid prerequisite source scope")
+    paths = {name: project_path(root, name) for name in required}
+    try:
+        sources = {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in paths.items()}
+    except OSError:
+        return {"required_sources": required}, "PROOF_REQUIRED"
+    if not sources:
+        return {"required_sources": required}, "PROOF_REQUIRED"
+    identity = {"baseline": source_identity(contract, sources), "sources": sources}
+    proof = edge.get("verification")
+    if proof is None:
+        return identity, "PROOF_REQUIRED"
+    require(isinstance(proof, dict), "Malformed prerequisite verification")
+    require(type(proof.get("exit_code")) is int, "Invalid prerequisite check exit code")
+    covered = proof.get("covered", [])
+    require(isinstance(covered, list) and all(isinstance(item, str) for item in covered),
+            "Invalid prerequisite acceptance coverage")
+    tested = proof.get("sources", {})
+    require(isinstance(tested, dict), "Invalid tested source mapping")
+    for name, sha in tested.items():
+        valid_reference(root, {"path": name, "sha256": sha})
+    report = proof.get("report")
+    if report is not None:
+        valid_reference(root, report)
+    command = proof.get("command")
+    has_command = ((isinstance(command, str) and command.strip()) or
+                   (isinstance(command, list) and command and
+                    all(isinstance(arg, str) for arg in command) and command[0].strip()))
+    if not has_command or not set(consumed) <= set(covered) or tested.keys() != sources.keys() or report is None:
+        return identity, "PROOF_REQUIRED"
+    if tested != sources or proof.get("baseline") != identity["baseline"] or not artifact_current(root, report):
+        return identity, "PROOF_STALE"
+    return identity, None if proof["exit_code"] == 0 else "CHECK_FAILED"
+
+
+def dispatch(state, root, slice_id, card_path):
+    validate(state)
+    require(bool(slice_id and card_path), "Dispatch requires --slice and --card")
+    project_path(root, card_path)
+    slices = {item["id"]: item for item in state["slices"]}
+    require(slice_id in slices, f"Unknown requested slice: {slice_id}")
+    require(state["contracts"].keys() == {"spec", "plan"}, "Unknown checkpoint contract")
+    for ref in state["contracts"].values():
+        if ref is not None:
+            valid_reference(root, ref)
+    item = slices[slice_id]
+    reply = {"status": "BLOCKED", "slice": slice_id, "card": {"path": card_path}}
+    if budget_exhausted(state):
+        return {**reply, "reason": "STOP_BUDGET"}
+    stop = before_slices(state, root)
+    if stop:
+        return {**reply, "reason": stop["action"], "route": stop}
+    if not acceptance_complete(state):
+        return {**reply, "reason": "PLAN"}
+    card = item.get("card")
+    if card is None:
+        return {**reply, "reason": "CARD_REQUIRED"}
+    valid_reference(root, card)
+    if card["path"] != card_path or not artifact_current(root, card):
+        return {**reply, "reason": "CARD_CHANGED"}
+    if "authorized" in card:
+        require(type(card["authorized"]) is bool, "Invalid card authority")
+    if card.get("authorized") is not True:
+        return {**reply, "reason": "STOP_AUTHORITY"}
+    # The approved identities above already matched the contract files. Do not
+    # read the whole-scope source manifest, which may list future creations.
+    contract = digest({name: ref["sha256"] for name, ref in state["contracts"].items()})
+    scopes = {}
+    reply.update(contract=contract, card={"path": card_path, "sha256": card["sha256"]},
+                 prerequisites=scopes)
+    if dispatch_closed(item, root, contract):
+        return {**reply, "reason": "ALREADY_CLOSED"}
+    edges = item.get("prerequisites", {})
+    require(isinstance(edges, dict) and edges.keys() <= set(item["depends_on"]),
+            "Prerequisite proof refers to an undeclared dependency")
+    missing = missing_closure(item, slices, root, contract)
+    first_failure = None
+    for dependency in item["depends_on"]:
+        identity, reason = prerequisite_proof(root, edges.get(dependency, {}),
+                                              slices[dependency]["acceptance"], contract)
+        scopes[dependency] = identity
+        if reason and first_failure is None:
+            first_failure = reason, dependency
+    if missing is not None:
+        return {**reply, "reason": "PROOF_REQUIRED", "dependency": missing}
+    if first_failure is not None:
+        reason, dependency = first_failure
+        return {**reply, "reason": reason, "dependency": dependency}
+    return {**reply, "status": "READY"}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("status", "identity"))
+    parser.add_argument("operation", choices=("status", "identity", "dispatch"))
     parser.add_argument("checkpoint", type=Path)
     parser.add_argument("--root", required=True, type=Path)
+    parser.add_argument("--slice")
+    parser.add_argument("--card")
     args = parser.parse_args()
+    if args.operation != "dispatch" and (args.slice is not None or args.card is not None):
+        parser.error("--slice and --card apply only to dispatch")
     try:
+        if args.operation == "dispatch":
+            raw = args.checkpoint.read_bytes()
+            output = dispatch(json.loads(raw), args.root, args.slice, args.card)
+            output["checkpoint_sha256"] = hashlib.sha256(raw).hexdigest()
+            print(json.dumps(output, ensure_ascii=False, indent=2))
+            return 0 if output["status"] == "READY" else 1
         state = json.loads(args.checkpoint.read_text())
         validate(state)
         output = identities(state, args.root) if args.operation == "identity" else route(state, args.root)
         print(json.dumps(output, ensure_ascii=False, indent=2))
         return 0
     except (KeyError, TypeError, ValueError, OSError, RecursionError) as error:
-        print(json.dumps({"action": "STOP_INVALID_STATE", "reason": str(error)}, ensure_ascii=False))
+        output = {"status": "INVALID", "slice": args.slice, "card": {"path": args.card},
+                  "reason": str(error)} if args.operation == "dispatch" else {
+                      "action": "STOP_INVALID_STATE", "reason": str(error),
+                  }
+        print(json.dumps(output, ensure_ascii=False))
         return 2
 
 

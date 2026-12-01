@@ -64,6 +64,14 @@ def checked_stat(root, name):
     return info
 
 
+def check_link_origin(root, origin):
+    # Link origins may be planned documents. Existing ancestors must still be local.
+    try:
+        checked_stat(root, origin)
+    except FileNotFoundError:
+        pass
+
+
 @contextmanager
 def opened(root, name, *, append=False):
     expected = checked_stat(root, name)
@@ -347,6 +355,18 @@ def relative_target(source, path):
     return safe_name('/'.join(parts))
 
 
+def reference_location(document, url):
+    if url.scheme or url.netloc or url.query:
+        raise ValueError('Unsupported local reference')
+    path = relative_target(document, unquote(url.path)) if url.path else document
+    return path, unquote(url.fragment)
+
+
+def record_url(root, log, origin, anchor):
+    path = os.path.relpath(root / log, (root / origin).parent).replace(os.sep, '/')
+    return f'{quote(path, safe="/")}#{anchor}'
+
+
 def verify(root, document):
     document = safe_name(document)
     docs = {}
@@ -362,10 +382,7 @@ def verify(root, document):
             url = urlsplit(target)
             if url.scheme in ('http','https','mailto'):
                 continue
-            if url.scheme or url.netloc or url.query:
-                raise ValueError('Unsupported local reference')
-            path = relative_target(document, unquote(url.path)) if url.path else document
-            anchor = unquote(url.fragment)
+            path, anchor = reference_location(document, url)
             if not anchor:
                 checked_stat(root, path)
                 row['history'] = 'LINK_OK'
@@ -426,6 +443,51 @@ def verification_summary(data):
                 'RECORDED':{'whole_rows':0, 'field_only_references':field_only_references,
                             'fields':['source_changes','sources'] if field_only_references else []}},
             'links':links}
+
+
+def markdown_code(value):
+    literal = ''.join(char if char.isprintable() else ascii(char)[1:-1] for char in str(value))
+    # The link checker strips HTML comments before it identifies inline code.
+    literal = literal.replace('<!--', r'\x3c!--') or '""'
+    width = max((len(run) for run in re.findall(r'`+', literal)), default=0) + 1
+    fence = '`' * width
+    if literal.strip() and (literal.startswith(('`', ' ')) or literal.endswith(('`', ' '))):
+        literal = f' {literal} '
+    return f'{fence}{literal}{fence}'
+
+
+def verification_report(root, document, origin, data):
+    lines = []
+    seen = set()
+    if data['status'] != 'VERIFIED':
+        lines.extend((f'Reference check: **{data["status"]}**.', ''))
+    for row in data['links']:
+        history = row['history']
+        if history == 'LINK_OK':
+            continue
+        if history != 'RECORDED':
+            line = f'- Reference {markdown_code(row["target"])}: **{history}**.'
+            if 'error' in row:
+                line += f' {markdown_code(row["error"])}'
+            lines.append(line)
+            continue
+        path, anchor = reference_location(document, urlsplit(row['target']))
+        link = f'[{quote(path, safe="/")}#{anchor}]({record_url(root, path, origin, anchor)})'
+        sources = ', '.join(f'{markdown_code(name)} {state}' for name, state in row['sources'].items())
+        changes = ', '.join(map(markdown_code, row['source_changes'])) or 'none recorded'
+        line = (f'- {link}. Historical child exit {markdown_code(row["command_exit"])}. '
+                f'Current files compared with recorded start: {sources}. '
+                f'Recorded start/end differences: {changes}.')
+        if 'source_errors' in row:
+            diagnostics = ', '.join(f'{markdown_code(name)} {markdown_code(error)}'
+                                    for name, error in row['source_errors'].items())
+            line += f' Read diagnostics: {diagnostics}.'
+        if line not in seen:
+            lines.append(line)
+            seen.add(line)
+    if not seen:
+        lines.append('No linked check records to report.')
+    return '\n'.join(lines)
 
 
 def snapshot(root, names):
@@ -503,11 +565,7 @@ def record(root, args):
     log, origin = safe_name(args.log), safe_name(getattr(args, 'from'))
     if any(PurePosixPath(n).suffix.lower() != '.md' for n in (log, origin)):
         raise ValueError('Log and link origin must be Markdown files')
-    # Link origins may be planned documents. Existing ancestors must still be local.
-    try:
-        checked_stat(root, origin)
-    except FileNotFoundError:
-        pass
+    check_link_origin(root, origin)
     names = [safe_name(x) for x in args.source]
     if len(set(names)) != len(names) or log in names:
         raise ValueError('Sources must be distinct and separate from the log')
@@ -519,8 +577,7 @@ def record(root, args):
         raise ValueError('Timeout must be a positive finite number')
     argv = args.argv[1:]
     anchor = PREFIX + args.id
-    path = os.path.relpath(root / log, (root / origin).parent).replace(os.sep,'/')
-    link = f'[{anchor}]({quote(path, safe="/")}#{anchor})'
+    link = f'[{anchor}]({record_url(root, log, origin, anchor)})'
     with opened(root, log, append=True) as stream, locked(stream):
         stream.seek(0)
         observed = os.fstat(stream.fileno())
@@ -604,20 +661,37 @@ def main():
     writer.add_argument('--timeout', type=float)
     writer.add_argument('argv', nargs=argparse.REMAINDER)
     reader.add_argument('--document', required=True)
-    reader.add_argument('--summary', action='store_true',
-                        help='Compact normal links and matching sources; retain record exits and diagnostics')
+    formats = reader.add_mutually_exclusive_group()
+    formats.add_argument('--summary', action='store_true',
+                         help='Compact normal links and matching sources; retain record exits and diagnostics')
+    formats.add_argument('--report-from', metavar='DOCUMENT',
+                         help='Print Markdown evidence linked from this project document location')
     args = parser.parse_args()
+    report_origin = getattr(args, 'report_from', None)
+    report = None
     try:
         root = Path(args.root).resolve(strict=True)
         if args.action == 'record':
             data, status = record(root, args)
         else:
+            if report_origin is not None:
+                origin = safe_name(report_origin)
+                if PurePosixPath(origin).suffix.lower() != '.md':
+                    raise ValueError('Report link origin must be a Markdown file')
+                check_link_origin(root, origin)
             data, status = verify(root, args.document)
             if args.summary:
                 data = verification_summary(data)
+            elif report_origin is not None:
+                report = verification_report(root, safe_name(args.document), origin, data)
     except (OSError, ValueError, UnicodeError) as exc:
         data, status = {'status':'ERROR','error':str(exc)}, 2
-    print(json.dumps(data, ensure_ascii=True))
+        if report_origin is not None:
+            report = f'Reference check: **ERROR**. {markdown_code(exc)}'
+    if report is None:
+        print(json.dumps(data, ensure_ascii=True))
+    else:
+        sys.stdout.buffer.write((report + '\n').encode('utf-8'))
     return status
 
 

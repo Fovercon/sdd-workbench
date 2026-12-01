@@ -1,5 +1,11 @@
 # Checkpoint helper
 
+- [Commands and checkpoint fields](#commands-and-checkpoint-fields)
+- [Check one card before dispatch](#check-one-card-before-dispatch)
+- [Current prerequisite proof](#current-prerequisite-proof)
+
+## Commands and checkpoint fields
+
 Use these commands and fields when maintaining an actual checkpoint. For a new
 one, the full installation includes [loop-state.example.json](../evals/loop-state.example.json).
 In a runtime without examples, use the field table below. Store the checkpoint
@@ -34,3 +40,83 @@ Required checkpoint fields:
 An artifact reference is `{"path":"evidence/report.md","sha256":"actual sha256"}`. Source identity includes current Spec/Plan hashes and every source-file path/hash. Delivery identity additionally includes the target and destination. Method identity includes all changed method assets. Missing/changed report files invalidate that gate. Historical slice reports remain valid process records as source evolves, but their contract identity must still match; final whole-scope checks are current.
 
 The helper deliberately fails closed on malformed checkpoints, cycles, unknown dependencies and unsafe paths. It cannot discover an omitted file, omitted requirement, fabricated report, secretly weakened test or false authorization. The controller and reviewer must audit those claims. Do not add a mandatory JSON ledger to a trivial task when an existing task record suffices; apply the same invariants directly.
+
+## Check one card before dispatch
+
+For a RUN already using a checkpoint, check the next authorized card before
+invoking the slice worker. Pass its exact slice ID and project-relative path.
+
+```bash
+python3 /path/to/sdd-workflow-router/scripts/sdd_loop.py dispatch /path/to/project/loop.json --root /path/to/project --slice S02 --card design/tasks.md
+```
+
+The output contains the requested slice and card. Exit 0 means `READY`. Exit 1
+means `BLOCKED` and gives the reason. Exit 2 means `INVALID`. A `READY` result
+includes the checkpoint file hash, current card hash, contract identity, and the
+hashes and baseline identity for each declared prerequisite. Recheck after a
+change to any of those inputs before using the result. `status` still selects
+the first dependency-ready slice for general routing. `dispatch` checks the
+named card, including a later independent slice, and does not dispatch workers,
+execute project commands, or write files.
+
+An example entry in `slices` for a card with one declared prerequisite. Replace
+the angle-bracket values with the actual hashes and identity.
+
+```json
+{
+  "id": "S02",
+  "depends_on": ["S01"],
+  "acceptance": ["AC-2"],
+  "done": false,
+  "card": {"path": "design/tasks.md", "sha256": "<card file hash>", "authorized": true},
+  "prerequisites": {
+    "S01": {
+      "required_sources": ["registry.py", "tests/test_registry.py"],
+      "required_acceptance": ["AC-1"],
+      "verification": {
+        "baseline": "<scoped baseline identity>",
+        "command": "python3 -B -m unittest discover -s tests -p test_registry.py",
+        "exit_code": 0,
+        "covered": ["AC-1"],
+        "report": {"path": "evidence/registry-check.md", "sha256": "<report file hash>"},
+        "sources": {
+          "registry.py": "<tested registry.py hash>",
+          "tests/test_registry.py": "<tested test_registry.py hash>"
+        }
+      }
+    }
+  }
+}
+```
+
+## Current prerequisite proof
+
+The controller confirms the card is current and records actual implementation
+authorization in `card.authorized`. For each direct dependency, include the
+production, test and fixture paths relevant to the capability consumed by this
+card in `required_sources`. Keep each dependency's scope separate. An independent
+slice can omit `prerequisites` or use an empty object. The card's planned new
+files do not belong in a prerequisite's source scope.
+
+Use `required_acceptance` for the nonempty subset of that predecessor's acceptance
+actually consumed by this card. Omission conservatively requires its full acceptance
+scope. This selects the current proof obligation; the hard dependency still needs
+its original complete closure. Do not invent coverage IDs to satisfy the gate.
+
+Declared dependencies still require their own closed slices under the current
+contract, including transitive prerequisites. For a dependent card, record the
+actual check and its authorization as usual. Each verification object uses
+the `verification` fields above, with `sources` matching the declared scope and
+`baseline` derived from the contract identity and the scoped source map. The
+result includes the current baseline and source map when these can be computed,
+including when an applicable verification is missing.
+Reuse current applicable evidence. When it is absent, use the smallest
+authorized verification that covers the required acceptance. Keep historical
+receipts intact and record closure only when its own obligations are met.
+
+A missing report means proof is outstanding. A failed command establishes its
+recorded outcome and still requires diagnosis. The helper checks the declared
+evidence against the files and exit data. The controller verifies that the
+checks actually ran, meaningfully exercised the approved behavior, and were
+authorized. A `READY` result covers this dispatch decision and grants no new
+permission.

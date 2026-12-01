@@ -95,5 +95,9 @@ When method maintenance is authorized: select one bounded candidate; freeze old/
 
 Use the project's existing evidence record when it suffices. When creating or
 checking a JSON checkpoint, consult the [checkpoint commands and fields](checkpoint-helper.md).
+For a checkpoint-based slice handoff, use its read-only `dispatch` check for the
+exact authorized card and current prerequisite evidence. Invoke the worker on
+`READY`; return a `BLOCKED` reason to the controller for the relevant repair or
+authorized verification. `status` selects a route; it does not clear another card.
 The helper checks recorded gates against files. The controller still verifies scope,
 authorization, and the actual results before declaring completion.

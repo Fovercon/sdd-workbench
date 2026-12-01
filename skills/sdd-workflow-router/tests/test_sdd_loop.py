@@ -12,7 +12,7 @@ loop = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(loop)
 
 
-class LoopGates(unittest.TestCase):
+class LoopFixture(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -59,6 +59,8 @@ class LoopGates(unittest.TestCase):
     def action(self):
         return loop.route(self.state, self.root)["action"]
 
+
+class LoopGates(LoopFixture):
     def test_start_routes_requirements_without_inventing_approval(self):
         self.assertEqual(self.action(), "REQUIREMENTS")
 
@@ -175,7 +177,9 @@ class LoopGates(unittest.TestCase):
     def test_missing_receipt_cannot_skip_slice(self):
         self.planned()
         self.state["slices"][0]["done"] = True
-        self.assertEqual(self.action(), "IMPLEMENT")
+        self.assertEqual(loop.route(self.state, self.root), {
+            "action": "IMPLEMENT", "reason": "Complete one dependency-ready slice", "slice": "S1",
+        })
 
     def test_orphan_acceptance_and_cycles_are_rejected(self):
         self.planned()
@@ -218,6 +222,186 @@ class LoopGates(unittest.TestCase):
         result = subprocess.run(command, capture_output=True, text=True)
         self.assertEqual(result.returncode, 2)
         self.assertEqual(json.loads(result.stdout)["action"], "STOP_INVALID_STATE")
+
+
+class DispatchGate(LoopFixture):
+    def setUp(self):
+        super().setUp()
+        self.planned()
+        self.close_slice(0)
+        self.item = self.state["slices"][1]
+        self.item["card"] = {**self.artifact("tasks.md", "# card-s2-v1"), "authorized": True}
+        self.precondition = {"required_sources": ["src.py", "test.py"]}
+        self.item["prerequisites"] = {"S1": self.precondition}
+
+    def approve_proof(self, edge=None, acceptance="AC-1"):
+        edge = self.precondition if edge is None else edge
+        contract = loop.identities(self.state, self.root)["contract"]
+        sources = {name: loop.file_hash(self.root, name) for name in edge["required_sources"]}
+        proof = {
+            "baseline": loop.digest({"contract": contract, "source": sources}),
+            "command": "python3 -c \"open('must-not-run', 'w')\"",
+            "exit_code": 0,
+            "covered": [acceptance],
+            "report": self.artifact(f"evidence/{acceptance}-check.md"),
+            "sources": sources,
+        }
+        edge["verification"] = proof
+        return proof
+
+    def dispatch(self, code, *, card="tasks.md", slice_id="S2"):
+        checkpoint = self.root / "loop.json"
+        checkpoint.write_text(json.dumps(self.state))
+        command = [sys.executable, str(SKILL / "scripts/sdd_loop.py"), "dispatch",
+                   str(checkpoint), "--root", str(self.root), "--slice", slice_id, "--card", card]
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(result.returncode, code, result.stderr or result.stdout)
+        reply = json.loads(result.stdout)
+        self.assertEqual(reply["status"], {0: "READY", 1: "BLOCKED", 2: "INVALID"}[code])
+        self.assertEqual(reply["slice"], slice_id)
+        self.assertEqual(reply["card"]["path"], card)
+        self.assertFalse((self.root / "must-not-run").exists())
+        return reply
+
+    def test_dispatch_requires_current_proof_and_offers_scope_for_authorized_check(self):
+        reply = self.dispatch(1)
+        self.assertEqual(reply["reason"], "PROOF_REQUIRED")
+        proof = self.approve_proof()
+        self.assertEqual(reply["prerequisites"]["S1"], {
+            "baseline": proof["baseline"], "sources": proof["sources"],
+        })
+        reply = self.dispatch(0)
+        self.assertEqual(reply["checkpoint_sha256"], loop.file_hash(self.root, "loop.json"))
+        self.assertEqual(reply["card"]["sha256"], loop.file_hash(self.root, "tasks.md"))
+        self.assertEqual(reply["contract"], loop.identities(self.state, self.root)["contract"])
+
+    def test_hard_edge_cannot_be_satisfied_without_closure(self):
+        self.approve_proof()
+        del self.state["slices"][0]["receipt"]
+        self.assertEqual(loop.route(self.state, self.root)["slice"], "S1")
+        reply = self.dispatch(1)
+        self.assertEqual(reply["reason"], "PROOF_REQUIRED")
+        self.assertEqual(reply["dependency"], "S1")
+
+    def test_hard_edge_cannot_skip_unclosed_transitive_prerequisite(self):
+        self.approve_proof()
+        self.state["mandatory"].append("AC-3")
+        self.state["slices"].append({"id": "S3", "acceptance": ["AC-3"],
+                                     "depends_on": [], "done": False})
+        self.state["slices"][0]["depends_on"] = ["S3"]
+        self.assertEqual(self.dispatch(1)["dependency"], "S3")
+
+    def test_prior_record_stays_valid_history_but_changed_source_blocks_dispatch(self):
+        proof = self.approve_proof()
+        (self.root / "src.py").write_text("def value(): raise NotImplementedError\n")
+        self.assertEqual(loop.route(self.state, self.root)["slice"], "S2")
+        reply = self.dispatch(1)
+        self.assertEqual(reply["reason"], "PROOF_STALE")
+        self.assertNotEqual(reply["prerequisites"]["S1"]["sources"], proof["sources"])
+
+    def test_scopes_are_per_dependency(self):
+        self.approve_proof()
+        self.state["mandatory"].append("AC-3")
+        sibling = {"id": "S3", "acceptance": ["AC-3"], "depends_on": [], "done": False}
+        self.state["slices"].append(sibling)
+        self.close_slice(2)
+        self.item["depends_on"].append("S3")
+        self.artifact("fixture.json", "{}")
+        edge = {"required_sources": ["fixture.json"]}
+        self.item["prerequisites"]["S3"] = edge
+        self.approve_proof(edge, "AC-3")
+        reply = self.dispatch(0)
+        self.assertEqual(set(reply["prerequisites"]["S1"]["sources"]), {"src.py", "test.py"})
+        self.assertEqual(set(reply["prerequisites"]["S3"]["sources"]), {"fixture.json"})
+
+    def test_independent_card_can_start_without_a_future_source_file(self):
+        self.state["slices"][0]["done"] = False
+        self.item["depends_on"] = []
+        self.item["prerequisites"] = {}
+        self.assertEqual(loop.route(self.state, self.root)["slice"], "S1")
+        self.state["source_files"].append("future.py")
+        self.assertEqual(self.dispatch(0)["prerequisites"], {})
+
+    def test_nonzero_is_not_pass_and_boolean_is_invalid(self):
+        proof = self.approve_proof()
+        proof["exit_code"] = 1
+        self.assertEqual(self.dispatch(1)["reason"], "CHECK_FAILED")
+        proof["exit_code"] = False
+        self.dispatch(2)
+
+    def test_only_declared_consumed_acceptance_needs_current_proof(self):
+        self.state["mandatory"].append("AC-unrelated")
+        self.state["slices"][0]["acceptance"].append("AC-unrelated")
+        self.precondition["required_acceptance"] = ["AC-1"]
+        self.approve_proof()
+        self.dispatch(0)
+        self.precondition["required_acceptance"] = []
+        self.dispatch(2)
+        self.precondition["required_acceptance"] = ["AC-2"]
+        self.dispatch(2)
+
+    def test_missing_source_scope_or_acceptance_cannot_pass(self):
+        proof = self.approve_proof()
+        del proof["sources"]["test.py"]
+        self.assertEqual(self.dispatch(1)["reason"], "PROOF_REQUIRED")
+        proof = self.approve_proof()
+        proof["covered"] = ["AC-2"]
+        self.assertEqual(self.dispatch(1)["reason"], "PROOF_REQUIRED")
+        del self.precondition["required_sources"]
+        self.assertEqual(self.dispatch(1)["reason"], "PROOF_REQUIRED")
+
+    def test_unsafe_paths_and_bad_dependency_graph_are_invalid(self):
+        proof = self.approve_proof()
+        self.dispatch(2, card="../outside")
+        self.precondition["required_sources"].append("../outside")
+        self.dispatch(2)
+        self.precondition["required_sources"].pop()
+        for reference in (proof["report"], self.state["contracts"]["spec"]):
+            with self.subTest(reference=reference):
+                path = reference["path"]
+                reference["path"] = "../outside"
+                self.dispatch(2)
+                reference["path"] = path
+        self.item["depends_on"] = ["unknown"]
+        self.dispatch(2)
+        self.item["depends_on"] = ["S1"]
+        self.state["slices"][0]["depends_on"] = ["S2"]
+        self.dispatch(2)
+
+    def test_budget_and_missing_authorization_stop_dispatch(self):
+        self.approve_proof()
+        self.state["budget"]["no_progress"] = self.state["budget"]["max_no_progress"]
+        self.assertEqual(self.dispatch(1)["reason"], "STOP_BUDGET")
+        self.state["budget"]["no_progress"] = 0
+        self.item["card"].pop("authorized")
+        self.assertEqual(self.dispatch(1)["reason"], "STOP_AUTHORITY")
+        self.item["card"]["authorized"] = True
+        self.state["pending_decisions"] = ["owner decision pending"]
+        self.assertEqual(self.dispatch(1)["reason"], "STOP_DECISION")
+
+    def test_changed_card_or_contract_blocks_dispatch(self):
+        self.approve_proof()
+        (self.root / "tasks.md").write_text("# card-s2-v2")
+        self.assertEqual(self.dispatch(1)["reason"], "CARD_CHANGED")
+        self.item["card"].update(self.artifact("tasks.md"))
+        (self.root / "spec.md").write_text("changed approved specification")
+        self.assertEqual(self.dispatch(1)["reason"], "CHANGE_IMPACT")
+
+    def test_malformed_receipt_and_report_return_json_invalid(self):
+        proof = self.approve_proof()
+        self.state["slices"][0]["receipt"] = "broken"
+        self.dispatch(2)
+        self.close_slice(0)
+        proof["report"] = "broken"
+        self.dispatch(2)
+
+    def test_symlink_cycle_returns_json_invalid(self):
+        try:
+            (self.root / "a").symlink_to("b")
+            (self.root / "b").symlink_to("a")
+        except (OSError, NotImplementedError) as error:
+            self.skipTest(str(error))
+        self.dispatch(2, card="a")
 
 
 if __name__ == "__main__":

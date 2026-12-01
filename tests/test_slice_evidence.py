@@ -46,6 +46,17 @@ class EvidenceTests(unittest.TestCase):
                             str(self.root), '--document', 'design/tasks.md',
                             *(['--summary'] if summary else [])], rc)
 
+    def report_command(self, origin='design/tasks.md'):
+        return [sys.executable, '-B', str(SCRIPT), 'verify', '--root', str(self.root),
+                '--document', 'design/tasks.md', '--report-from', origin]
+
+    def report(self, origin='design/tasks.md', rc=0):
+        result = subprocess.run(self.report_command(origin), capture_output=True, timeout=12)
+        self.assertEqual(result.returncode, rc, (result.stdout, result.stderr))
+        self.assertFalse(result.stderr)
+        self.assertTrue(result.stdout)
+        return result.stdout.decode('utf-8')
+
     def add_link(self, result):
         with self.doc.open('a', encoding='utf-8') as f:
             f.write(result['link'] + '\n')
@@ -210,6 +221,132 @@ class EvidenceTests(unittest.TestCase):
         self.assertNotIn('links', error)
         self.assertNotIn('history_counts', error)
         self.assertNotIn('omissions', error)
+
+    def test_report_rebases_links_and_keeps_exits_and_current_paths(self):
+        self.log = self.root / 'trace é [a](b).md'
+        self.log.write_text('# Trace\n', encoding='utf-8')
+        special = 'input é [a](b) `tick`.txt'
+        (self.root / special).write_text('fixture', encoding='utf-8')
+        old = self.record(
+            code="from pathlib import Path; Path('child-runs.txt').open('a').write('ran\\n'); print('raw child stream')",
+            options=['--source', special],
+        )
+        self.add_link(old)
+        self.add_link({'link': old['link'].replace('(../', '(.././')})
+        self.src.write_text('a = 2\n', encoding='utf-8')
+        self.log = self.root / 'other trace.md'
+        self.log.write_text('# Second trace\n', encoding='utf-8')
+        self.add_link(self.record(code='raise SystemExit(7)'))
+        (self.root / 'test_jobs.py').unlink()
+        (self.root / 'design/reports').mkdir()
+        origin = 'design/reports/review draft.md'
+        receipt = self.root / origin
+        receipt.write_text('# Review\n', encoding='utf-8')
+
+        def inventory():
+            return {p: (p.read_bytes(), p.stat().st_mode) for p in self.root.rglob('*') if p.is_file()}
+
+        full_args = self.report_command()[:-2]
+        full_before = subprocess.check_output(full_args)
+        summary_before = subprocess.check_output(full_args + ['--summary'])
+        before = inventory()
+        report = self.report(origin)
+        self.assertEqual(inventory(), before)
+        self.assertEqual(subprocess.check_output(full_args), full_before)
+        self.assertEqual(subprocess.check_output(full_args + ['--summary']), summary_before)
+        self.assertEqual((self.root / 'child-runs.txt').read_text(), 'ran\n')
+        self.assertNotIn('raw child stream', report)
+
+        old_link = '../../trace%20%C3%A9%20%5Ba%5D%28b%29.md#sdd-check-s01-red-v1'
+        new_link = '../../other%20trace.md#sdd-check-s01-red-v1'
+        self.assertEqual(report.count(f']({old_link})'), 1)
+        self.assertEqual(report.count(f']({new_link})'), 1)
+        old_row, new_row = [row for row in report.splitlines() if '](' in row]
+        self.assertIn('Historical child exit `0`', old_row)
+        self.assertIn('`jobs.py` CHANGED', old_row)
+        self.assertIn('``input é [a](b) `tick`.txt`` MATCH', old_row)
+        self.assertIn('Historical child exit `7`', new_row)
+        self.assertIn('`jobs.py` MATCH', new_row)
+        self.assertIn('`test_jobs.py` MISSING', new_row)
+        self.assertNotIn('PASS', report)
+        receipt.write_text(report, encoding='utf-8')
+        reopened = self.invoke(full_args[:-1] + [origin])
+        self.assertEqual([x['target'] for x in reopened['links']], [old_link, new_link])
+        self.assertEqual([x['command_exit'] for x in reopened['links']], [0, 7])
+
+    def test_report_keeps_recorded_start_end_differences_after_restore(self):
+        self.add_link(self.record(code="from pathlib import Path; Path('jobs.py').write_text('changed')"))
+        self.src.write_text('a = 1\n', encoding='utf-8')
+        report = self.report()
+        self.assertIn('`jobs.py` MATCH', report)
+        self.assertIn('`test_jobs.py` MATCH', report)
+        self.assertIn('Recorded start/end differences: `jobs.py`', report)
+
+    def test_report_preserves_unavailable_file_status_and_read_diagnostic(self):
+        self.add_link(self.record())
+        self.src.chmod(0)
+        self.addCleanup(self.src.chmod, 0o600)
+        if os.access(self.src, os.R_OK):
+            self.skipTest('Fixture must be unreadable to the current user')
+        report = self.report()
+        self.assertIn('`jobs.py` UNAVAILABLE', report)
+        self.assertIn('Read diagnostics:', report)
+        self.assertIn('`test_jobs.py` MATCH', report)
+        self.assertIn('Historical child exit `0`', report)
+
+    def test_report_keeps_broken_and_truncated_record_diagnostics(self):
+        self.add_link(self.record(code="print('original')"))
+        self.add_link(self.record('truncated'))
+        text = self.log.read_text(encoding='utf-8').replace('original', 'tampered')
+        self.log.write_text(text.removesuffix('```\n'), encoding='utf-8')
+        with self.doc.open('a', encoding='utf-8') as stream:
+            stream.write('[missing](../my%20trace.md#sdd-check-absent)\n'
+                         '[missing file](../gone.md#sdd-check-original)\n'
+                         '[bad](../../outside.md#sdd-check-original)\n'
+                         '[unsupported](\nmissing.md)\n')
+        report = self.report(rc=2)
+        for token in ('UNVERIFIED', 'INVALID', 'Evidence digest mismatch', 'INCOMPLETE',
+                      'MISSING_ANCHOR', 'MISSING_FILE', 'Reference escapes project', 'UNSUPPORTED'):
+            self.assertIn(token, report)
+        self.assertNotIn('Historical child exit', report)
+        self.doc.write_text(report, encoding='utf-8')
+        self.assertEqual(self.verify(2)['status'], 'NO_LOCAL_REFERENCES')
+
+    def test_report_distinguishes_no_records_and_invalid_origin(self):
+        self.assertIn('NO_LOCAL_REFERENCES', self.report(rc=2))
+        self.doc.write_text('[ordinary](../my%20trace.md#existing-trace)\n', encoding='utf-8')
+        ordinary = self.report()
+        self.assertIn('No linked check records', ordinary)
+        self.assertNotIn('PASS', ordinary)
+        self.assertNotIn('Historical child exit', ordinary)
+        for path in ('jobs.py', '../outside.md'):
+            with self.subTest(path=path):
+                self.assertIn('ERROR', self.report(path, rc=2))
+        with self.assertRaises(subprocess.CalledProcessError) as cm:
+            subprocess.check_output(self.report_command() + ['--summary'], stderr=subprocess.PIPE)
+        self.assertEqual(cm.exception.returncode, 2)
+        self.assertIn(b'not allowed with argument', cm.exception.stderr)
+
+    def test_report_links_from_planned_origin_without_creating_it(self):
+        self.add_link(self.record('original'))
+        location = 'review/planned/future.md'
+        report = self.report(location)
+        self.assertIn('(../../my%20trace.md#sdd-check-original)', report)
+        self.assertFalse((self.root / 'review').exists())
+
+    def test_report_refuses_symlink_link_origin(self):
+        outside = self.root.parent / 'outside.md'
+        outside.write_text('# External\n', encoding='utf-8')
+        origin = self.root / 'design/review.md'
+        try:
+            origin.symlink_to(outside)
+        except OSError:
+            self.skipTest('symlinks unavailable')
+        self.assertIn('Symlink or reparse point', self.report('design/review.md', rc=2))
+        parent = self.root / 'elsewhere'
+        parent.symlink_to(outside.parent, target_is_directory=True)
+        self.assertIn('Symlink or reparse point', self.report('elsewhere/planned.md', rc=2))
+        self.assertEqual(outside.read_bytes(), b'# External\n')
 
     def test_duplicate_id_never_reruns_and_digest_tampering_is_visible(self):
         self.add_link(self.record(code="print('original-value')"))

@@ -67,6 +67,14 @@ record that limit instead of silently narrowing “any” to the tested examples
 
 Prefer current, reproducible evidence. Run safe, relevant checks when the user's request and repository rules permit them. Record the exact command and result; distinguish a fresh run from a historical report.
 
+For bundled check records, the read-only [review fragment renderer](../sdd-implement-slice/references/evidence-records.md#render-a-review-fragment)
+generates historical exits and current per-file comparisons directly from the
+records. Use its stdout as the evidence portion of the authorized existing review
+or reply, and make contract coverage decisions from those facts. Select the real
+report location for its links. Keep required self-contained fields and frozen
+records. If this helper is unavailable or the project uses another capture format,
+use that established evidence instead.
+
 Select verification in proportion to risk:
 
 - deterministic logic: focused unit and component tests;

@@ -16,6 +16,7 @@ existing project workflow with invocation-specific output and tested identities.
 - [Save the actual check](#save-the-actual-check)
 - [Use the generated reference](#use-the-generated-reference)
 - [Verify the references actually saved](#verify-the-references-actually-saved)
+- [Render a review fragment](#render-a-review-fragment)
 
 ## Save the actual check
 
@@ -129,3 +130,32 @@ Resolve missing or ambiguous targets and incomplete records before relying
 on their evidence. Verification reads files and reports findings. Mechanical
 reference corrections use the same document-edit authority as the original
 update.
+
+## Render a review fragment
+
+```sh
+python3 /path/to/sdd-implement-slice/scripts/evidence.py verify \
+  --root . --document design/tasks.md --report-from design/review.md
+```
+
+`--report-from` prints UTF-8 Markdown to stdout and uses the project-relative
+review location as the origin for clickable links. The review may be planned.
+The helper creates no files. The input is the existing document named by
+`--document`. For records linked from a separate receipt, select that receipt
+as the input. Verification follows the links saved in the input document
+without recursively searching linked documents.
+
+Each row links the original observation and prints its actual historical child
+exit, each declared file's current state against the recorded starting identity,
+and any recorded start/end differences. The rows cover the declared paths of
+each linked observation. Identical rows for the same linked
+observation appear once. Reference and read diagnostics stay visible. Ordinary
+links alone produce no check rows. The exit code still describes the reference
+check. This output mode is separate from `--summary`.
+
+When authorized, insert the fragment into the existing review evidence
+section. The original record carries stdout, stderr and tested identities.
+Retain project-required inline evidence and frozen bytes. The comparisons
+apply to the listed paths as read during verification. The reviewer judges
+current contract coverage, environment, and any fresh or independent checks
+needed for the decision.
