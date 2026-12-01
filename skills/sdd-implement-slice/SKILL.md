@@ -116,8 +116,8 @@ Confirm that the card has no unresolved placeholders and that:
 - prerequisites actually consumed by the card are available at its required
   boundary, supported by current implementation and applicable evidence. If a
   required capability is absent, report the prerequisite gap and return before
-  changing this slice's tests or production code. If only its receipt is missing,
-  use the smallest authorized check of the existing capability; slice numbering
+  changing this slice's tests or production code. If the capability exists but
+  applicable proof is missing, use the smallest authorized check; slice numbering
   alone is not a dependency;
 - the stop condition is achievable without implementing a later slice.
 
