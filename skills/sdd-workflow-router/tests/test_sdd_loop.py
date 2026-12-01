@@ -543,7 +543,7 @@ raise SystemExit(int(sys.argv[1]))
             (self.root / "outside").symlink_to(self.root.parent, target_is_directory=True)
         except (OSError, NotImplementedError) as error:
             self.skipTest(str(error))
-        for card in ("cycle", "outside/missing-card.md"):
+        for card in ("cycle", "missing/../cycle", "outside/missing-card.md"):
             with self.subTest(card=card):
                 _, reply = self.invoke(2, card=card)
                 self.assertEqual(reply["dispatch"]["status"], "INVALID")
