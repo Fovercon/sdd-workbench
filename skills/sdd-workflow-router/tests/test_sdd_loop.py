@@ -536,6 +536,19 @@ raise SystemExit(int(sys.argv[1]))
         self.assertEqual(reply["dispatch"]["status"], "INVALID")
         self.assert_no_worker(reply)
 
+    def test_symlink_cycle_and_missing_target_outside_root_prevent_worker_start(self):
+        self.approve_proof()
+        try:
+            (self.root / "cycle").symlink_to("cycle")
+            (self.root / "outside").symlink_to(self.root.parent, target_is_directory=True)
+        except (OSError, NotImplementedError) as error:
+            self.skipTest(str(error))
+        for card in ("cycle", "outside/missing-card.md"):
+            with self.subTest(card=card):
+                _, reply = self.invoke(2, card=card)
+                self.assertEqual(reply["dispatch"]["status"], "INVALID")
+                self.assert_no_worker(reply)
+
     def test_missing_or_invalid_invoke_options_prevent_worker_start(self):
         self.approve_proof()
         worker = ["--worker", sys.executable, "child.py", "0"]
