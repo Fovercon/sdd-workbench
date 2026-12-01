@@ -67,15 +67,15 @@ record that limit instead of silently narrowing “any” to the tested examples
 
 Prefer current, reproducible evidence. Run safe, relevant checks when the user's request and repository rules permit them. Record the exact command and result; distinguish a fresh run from a historical report.
 
-For a reused check, keep its historical observation in `Result`; use
-`Currency / limitation` to state which current obligation it supports and why,
-or the remaining gap. Compare any claimed current identity with that record's
-declared production, test and fixture versions; a match covers those files only.
-An intact historical PASS can coexist with current CHANGED. Current support also
-depends on what the check actually asserts and the required contract, environment,
-freshness or independence. Leave unsupported scope UNKNOWN. Use the existing
-evidence citation for the original observation; preserve required self-contained
-fields and frozen records.
+When reusing a check, retain its observed `Result`. In `Currency / limitation`,
+write the comparison before the current claim: `<named record>: <declared file>
+MATCH / CHANGED / UNKNOWN → <supported obligation or gap>`. Compare with the
+actual current file; identify the observation being compared instead of grouping
+pre-change and delivery identities under "all match". A changed test file does
+not erase old assertions against unchanged production behavior. Current support
+still depends on those assertions, the contract and required environment,
+freshness or independence. Cite the original record for its raw facts; preserve
+required self-contained fields and frozen records.
 
 Select verification in proportion to risk:
 
