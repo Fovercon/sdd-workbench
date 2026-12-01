@@ -98,7 +98,10 @@ Before editing:
 - identify which existing changes belong to the user, this slice, another slice, or are unknown;
 - compare any handoff/ledger with the current Plan and repository state;
 - preserve unrelated work and establish the slice's starting diff or evidence anchor;
-- run the smallest useful baseline check when it distinguishes a new regression from a pre-existing failure.
+- run the smallest useful authorized baseline check when it distinguishes a new
+  regression from a pre-existing failure; use read-only queries for tool,
+  environment or permission checks, and keep any trial writes within the already
+  authorized change surface.
 
 If relevant existing changes have unknown ownership or overlap the intended edit surface, return `WORKSPACE_RECONCILIATION_REQUIRED`. Do not create a “clean” baseline by hiding or destroying changes.
 
@@ -113,6 +116,12 @@ Confirm that the card has no unresolved placeholders and that:
 - the proposed seam can observe the contract rather than only a mock or private implementation detail;
 - the required evidence is sufficient for the risk and agrees with `sdd-verification-design` when one exists;
 - the implementation constraints do not contradict current code architecture or approved Plan decisions;
+- prerequisites actually consumed by the card are available at its required
+  boundary, supported by current implementation and applicable evidence. If a
+  required capability is absent, report the prerequisite gap and return before
+  changing this slice's tests or production code. If the capability exists but
+  applicable proof is missing, use the smallest authorized check; slice numbering
+  alone is not a dependency;
 - the stop condition is achievable without implementing a later slice.
 
 Correct stale mechanical detail such as moved paths when the intended responsibility and contract are unchanged, and record the deviation. Route behavior, design, risk, or scope changes upstream instead of “fixing” the card locally.
