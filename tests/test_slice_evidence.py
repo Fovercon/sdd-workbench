@@ -351,7 +351,9 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         for opening in (b'<div class="with > inside"><pre>',
                         b'<div>Example:<pre>',
                         b'<div><code>example</code><pre>',
-                        b'<div>\nExample: `<pre>`'):
+                        b'<div>\nExample: `<pre>`',
+                        b'<div>\n- Example <pre>',
+                        b'<div>\n```\n<pre>\n```'):
             with self.subTest(opening=opening):
                 before = opening + b'\n' + FACTS_START + b'\nHuman example.\n' + FACTS_END + b'\n</pre></div>\n'
                 report.write_bytes(before)
@@ -360,9 +362,31 @@ runpy.run_path(sys.argv[0], run_name='__main__')
                 self.assertEqual(result.returncode, 2, (result.stdout, result.stderr))
                 self.assertFalse(json.loads(result.stdout)['updated'])
 
+    def test_publish_refuses_managed_markers_inside_raw_html_block(self):
+        self.add_link(self.record())
+        report = self.root / 'design/review.md'
+        original = b'<div>Example markup\n' + FACTS_START + b'\nHuman example\n' + FACTS_END + b'\n</div>\n'
+        report.write_bytes(original)
+        result = subprocess.run(self.publish_command(), capture_output=True, timeout=12)
+        self.assertEqual(report.read_bytes(), original)
+        self.assertEqual(result.returncode, 2, (result.stdout, result.stderr))
+        self.assertFalse(json.loads(result.stdout)['updated'])
+
+    def test_publish_does_not_append_in_an_unterminated_region(self):
+        self.add_link(self.record())
+        report = self.root / 'design/review.md'
+        for original in (b'<div title="unterminated\n', b'<div>\nHuman note\n', b'```md\n'):
+            with self.subTest(original=original):
+                report.write_bytes(original)
+                result = subprocess.run(self.publish_command(), capture_output=True, timeout=12)
+                self.assertEqual(report.read_bytes(), original)
+                self.assertEqual(result.returncode, 2, (result.stdout, result.stderr))
+                self.assertFalse(json.loads(result.stdout)['updated'])
+
     def test_publish_check_preserves_markdown_inline_html_literals(self):
         report = self.root / 'design/review.md'
-        report.write_bytes(b'# Review\n\nThe literal `<pre>` stands for a code example.\n')
+        report.write_bytes(b'# Review\n\n<div>Ordinary HTML</div>\n\n'
+                           b'The literal `<pre>` stands for a code example.\n')
         options = ()
         if os.name != 'nt':
             literal_source = '<pre>.md'

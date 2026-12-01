@@ -43,14 +43,10 @@ FACTS_END = '<!-- sdd-evidence-facts:end -->'
 FACTS_MARKER = re.compile(r'(?:<!--[ \t]*|^[ \t]*<![- \t]*)sdd-evidence-facts\b', re.IGNORECASE)
 HTML_RAW_TEXT = {'script', 'style', 'textarea'}
 HTML_CODE = HTML_RAW_TEXT | {'pre', 'code'}
-# Markdown treats the contents of these HTML blocks as raw through the next
-# blank line. Backticks in them do not suppress HTML tag parsing.
-HTML_BLOCK = re.compile(
-    r'^ {0,3}</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|'
-    r'dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|'
-    r'head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|'
-    r'p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=[ \t/>]|$)',
-    re.IGNORECASE)
+HTML_VOID = {'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link',
+             'meta', 'param', 'source', 'track', 'wbr'}
+HTML_NAME = re.compile(r'[a-z][a-z0-9-]*')
+HTML_BLOCK = re.compile(rf'^ {{0,3}}</?{HTML_NAME.pattern}(?=[ \t/>]|$)', re.IGNORECASE)
 
 
 def now():
@@ -207,33 +203,39 @@ def inline_prose(line, hidden='[]'):
 
 
 class ReportHTML(HTMLParser):
-    """Track HTML code visibility while locating managed Markdown comments."""
+    """Keep managed markers outside raw markup and open HTML elements."""
 
     def reset(self):
         super().reset()
-        self.code_tags = []
+        self.tags = []
         self.raw_block = False
         self.marker = False
+
+    @property
+    def owns_lines(self):
+        return self.raw_block or bool(self.tags)
 
     def feed_line(self, line):
         self.marker = False
         self.raw_block = bool(line.strip()) and (self.raw_block or bool(HTML_BLOCK.match(line)))
-        if not self.code_tags and not self.raw_block:
+        if not self.owns_lines:
             line = inline_prose(line, '<>')
             line = re.sub(r'(?<!\\)(?:\\\\)*\\<', lambda escaped: escaped[0][:-1] + '\x00', line)
         self.feed(line + '\n')
 
     def handle_starttag(self, tag, attrs):
-        if tag in HTML_CODE and not (self.code_tags and self.code_tags[-1] in HTML_RAW_TEXT):
-            self.code_tags.append(tag)
+        if self.tags and self.tags[-1] in HTML_RAW_TEXT:
+            return
+        if (self.owns_lines or tag in HTML_CODE) and HTML_NAME.fullmatch(tag) and tag not in HTML_VOID:
+            self.tags.append(tag)
 
     def handle_startendtag(self, tag, attrs):
-        # None of the protected code elements is an HTML void element.
+        # A slash does not close a normal HTML element. Ambiguous layouts fail closed.
         self.handle_starttag(tag, attrs)
 
     def handle_endtag(self, tag):
-        if self.code_tags and self.code_tags[-1] == tag:
-            self.code_tags.pop()
+        if self.tags and self.tags[-1] == tag:
+            self.tags.pop()
 
     def handle_comment(self, data):
         self.marker = f'<!--{data}-->' in (FACTS_START, FACTS_END)
@@ -250,23 +252,25 @@ def markdown(text, *, fact_markers=None):
     html = ReportHTML() if fact_markers is not None else None
     for i, raw in enumerate(text.split('\n')):
         raw = raw.rstrip('\r')
-        line, depth = continue_containers(raw.expandtabs(4), containers)
+        expanded = raw.expandtabs(4)
+        if html is not None and html.owns_lines:
+            # Raw HTML owns the input through a blank line and through any
+            # unclosed element. Markdown-looking containers or fences inside
+            # it cannot reset its state or make a managed marker visible.
+            html.feed_line(expanded)
+            paragraph = False
+            continue
+        line, depth = continue_containers(expanded, containers)
         if depth < len(containers):
             # A fenced block in a list or quote ends when its container ends.
             del containers[depth:]
             opened_fence = None
-            if html is not None:
-                html.reset()
         elif opened_fence:
             start, delimiter = opened_fence
             match = FENCE.match(line)
             if match and match[1][0] == delimiter[0] and len(match[1]) >= len(delimiter) and not match[2].strip():
                 blocks[start] = i
                 opened_fence = None
-            continue
-        if html is not None and html.code_tags:
-            html.feed_line(line)
-            paragraph = False
             continue
         while not comment:
             quote = QUOTE.match(line)
@@ -288,7 +292,7 @@ def markdown(text, *, fact_markers=None):
             continue
         if html is not None and not FENCE.match(line):
             html.feed_line(line)
-            if html.code_tags:
+            if html.owns_lines:
                 paragraph = False
                 continue
             if html.marker and not comment and not containers and raw in (FACTS_START, FACTS_END):
@@ -338,7 +342,7 @@ def markdown(text, *, fact_markers=None):
                 start, end = match.span(4 if ref else 1)
                 references.append((False, ' '.join(line[start:end].casefold().split())))
     links = [ref if direct else definitions[ref] for direct, ref in references if direct or ref in definitions]
-    return heads, links, blocks, opened_fence, comment or bool(html and html.code_tags), unsupported
+    return heads, links, blocks, opened_fence, comment or bool(html and html.tags), unsupported
 
 
 def heading_ids(heads):
@@ -811,6 +815,8 @@ def publish(root, args):
             gap = nl if text.endswith('\n') else nl * 2
         updated = text + gap + nl.join((FACTS_START, table.replace('\n', nl), FACTS_END, ''))
     changed = updated != text
+    if changed and facts_bounds(updated) is None:
+        raise ValueError('Could not place facts in a valid managed section')
     status = selection['status']
     if args.check:
         check_report_version(root, name, previous, parent)
