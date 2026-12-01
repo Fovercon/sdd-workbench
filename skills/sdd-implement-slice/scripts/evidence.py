@@ -425,6 +425,77 @@ def verify(root, document):
     return {'status':'VERIFIED' if valid else 'UNVERIFIED', 'links':results}, 0 if valid else 2
 
 
+def selection_claim(target, status, reasons):
+    return {'target':target, 'status':status, 'reasons':list(dict.fromkeys(reasons))}
+
+
+def recorded_selection_claim(root, document, location, rows):
+    invalid = []
+    blocked = []
+    for row in rows:
+        if row['history'] != 'RECORDED':
+            invalid.append(f'Saved reference: {row["history"]}')
+            continue
+        if row['command_exit'] != 0:
+            blocked.append(f'Historical child exit {row["command_exit"]}')
+        blocked.extend(f'{name}: {state}' for name, state in row['sources'].items() if state != 'MATCH')
+        if row['source_changes']:
+            blocked.append('Recorded start/end differences: ' + ', '.join(row['source_changes']))
+    status = 'INVALID' if invalid else 'BLOCKED' if blocked else 'CONFIRMED'
+    path, anchor = location
+    return selection_claim(record_url(root, path, document, anchor), status, invalid + blocked)
+
+
+def current_selection(root, document, data, targets):
+    automatic = targets == ['auto']
+    if 'auto' in targets and not automatic:
+        claim = selection_claim('auto', 'INVALID', ['Use --current auto by itself'])
+        return {'status':'INVALID', 'claims':[claim]}, 2
+    references = {}
+    for row in data['links']:
+        if row['history'] in ('LINK_OK', 'UNSUPPORTED'):
+            continue
+        try:
+            location = reference_location(document, urlsplit(row['target']))
+        except ValueError:
+            continue
+        references.setdefault(location, []).append(row)
+
+    claims = []
+    seen = set()
+    for target in (() if automatic else targets):
+        try:
+            if not target.isprintable() or target != target.strip():
+                raise ValueError('Expected a relative record link')
+            location = reference_location(document, urlsplit(target))
+            _, anchor = location
+            if not anchor.startswith(PREFIX) or not IDENTIFIER.fullmatch(anchor[len(PREFIX):]):
+                raise ValueError('Target must identify a generated check anchor')
+            if location not in references:
+                raise ValueError('Generated record target is not linked in the input document')
+        except ValueError as exc:
+            claims.append(selection_claim(target, 'INVALID', [str(exc)]))
+            continue
+        if location in seen:
+            continue
+        seen.add(location)
+        claims.append(recorded_selection_claim(root, document, location, references[location]))
+    if automatic:
+        for location, rows in references.items():
+            claim = recorded_selection_claim(root, document, location, rows)
+            if claim['status'] == 'CONFIRMED':
+                claims.append(claim)
+
+    statuses = {claim['status'] for claim in claims}
+    if data['status'] != 'VERIFIED' or 'INVALID' in statuses:
+        status, code = 'INVALID', 2
+    elif not claims or 'BLOCKED' in statuses:
+        status, code = 'BLOCKED', 1
+    else:
+        status, code = 'CONFIRMED', 0
+    return {'status':status, 'claims':claims}, code
+
+
 def verification_summary(data):
     links = []
     history_counts = {}
@@ -464,11 +535,29 @@ def review_table_row(*cells):
     return '| ' + ' | '.join(cells) + ' |'
 
 
+def current_selection_rows(selection):
+    status = selection['status']
+    if status == 'CONFIRMED':
+        detail = ("Each selected record's declared files match its recorded start. "
+                  'Each selected child exited 0 and the record shows no start/end file differences. ')
+    elif status == 'BLOCKED' and not selection['claims']:
+        detail = 'No linked records meet the selected file-identity check. '
+    else:
+        detail = 'Reference or selected-record checks prevent confirmation. '
+    detail += 'Whole-scope contract coverage, environment and independence require review.'
+    yield review_table_row('Selected record file identities', '—', f'**{status}**', detail)
+    for claim in selection['claims']:
+        reasons = ', '.join(map(markdown_code, claim['reasons'])) or '—'
+        yield review_table_row('Selected record', markdown_code(claim['target']), f'**{claim["status"]}**', reasons)
+
+
 def verification_report(root, document, origin, data):
     lines = list(REVIEW_TABLE_HEADER)
     seen = set()
     if data['status'] != 'VERIFIED':
         lines.append(review_table_row('Reference check', '—', f'**{data["status"]}**', '—'))
+    if 'current_selection' in data:
+        lines.extend(current_selection_rows(data['current_selection']))
     for row in data['links']:
         history = row['history']
         if history == 'LINK_OK':
@@ -668,6 +757,8 @@ def main():
     writer.add_argument('--timeout', type=float)
     writer.add_argument('argv', nargs=argparse.REMAINDER)
     reader.add_argument('--document', required=True)
+    reader.add_argument('--current', metavar='TARGET', action='append',
+                        help='Check a saved record link for current file identity, or select matches with auto')
     formats = reader.add_mutually_exclusive_group()
     formats.add_argument('--summary', action='store_true',
                          help='Compact normal links and matching sources; retain record exits and diagnostics')
@@ -675,6 +766,7 @@ def main():
                          help='Print Markdown evidence linked from this project document location')
     args = parser.parse_args()
     report_origin = getattr(args, 'report_from', None)
+    current_targets = getattr(args, 'current', None)
     report = None
     try:
         root = Path(args.root).resolve(strict=True)
@@ -687,15 +779,25 @@ def main():
                     raise ValueError('Report link origin must be a Markdown file')
                 check_link_origin(root, origin)
             data, status = verify(root, args.document)
+            if current_targets:
+                selection, status = current_selection(root, safe_name(args.document), data, current_targets)
             if args.summary:
                 data = verification_summary(data)
-            elif report_origin is not None:
+            if current_targets:
+                data['current_selection'] = selection
+            if report_origin is not None:
                 report = verification_report(root, safe_name(args.document), origin, data)
     except (OSError, ValueError, UnicodeError) as exc:
         data, status = {'status':'ERROR','error':str(exc)}, 2
+        if current_targets:
+            claims = [selection_claim(target, 'INVALID', ['Reference check could not complete'])
+                      for target in current_targets]
+            data['current_selection'] = {'status':'INVALID', 'claims':claims}
         if report_origin is not None:
-            report = '\n'.join((*REVIEW_TABLE_HEADER, review_table_row('Reference check', '—', '**ERROR**',
-                                                                      markdown_code(exc))))
+            lines = [*REVIEW_TABLE_HEADER, review_table_row('Reference check', '—', '**ERROR**', markdown_code(exc))]
+            if current_targets:
+                lines.extend(current_selection_rows(data['current_selection']))
+            report = '\n'.join(lines)
     if report is None:
         print(json.dumps(data, ensure_ascii=True))
     else:

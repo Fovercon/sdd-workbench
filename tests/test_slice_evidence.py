@@ -51,12 +51,21 @@ class EvidenceTests(unittest.TestCase):
         return [sys.executable, '-B', str(SCRIPT), 'verify', '--root', str(self.root),
                 '--document', 'design/tasks.md', '--report-from', origin]
 
-    def report(self, origin='design/tasks.md', rc=0):
-        result = subprocess.run(self.report_command(origin), capture_output=True, timeout=12)
+    def report(self, origin='design/tasks.md', rc=0, *, current=()):
+        args = self.report_command(origin) + self.current_args(current)
+        result = subprocess.run(args, capture_output=True, timeout=12)
         self.assertEqual(result.returncode, rc, (result.stdout, result.stderr))
         self.assertFalse(result.stderr)
         self.assertTrue(result.stdout)
         return result.stdout.decode('utf-8')
+
+    @staticmethod
+    def current_args(targets):
+        return [argument for target in targets for argument in ('--current', target)]
+
+    def select(self, *targets, rc=0, summary=False):
+        return self.invoke(self.report_command()[:-2] + (['--summary'] if summary else [])
+                           + self.current_args(targets), rc)
 
     def review_table_rows(self, report):
         heading, separator, *rows = report.splitlines()
@@ -312,6 +321,9 @@ class EvidenceTests(unittest.TestCase):
         self.assertIn('Read diagnostics:', report)
         self.assertIn('`test_jobs.py` MATCH', report)
         self.assertIn('Historical child exit `0`', report)
+        claim, = self.select('../my%20trace.md#sdd-check-s01-red-v1', rc=1)['current_selection']['claims']
+        self.assertEqual(claim['status'], 'BLOCKED')
+        self.assertIn('jobs.py: UNAVAILABLE', claim['reasons'])
 
     def test_report_keeps_broken_and_truncated_record_diagnostics(self):
         self.add_link(self.record(code="print('original')"))
@@ -369,6 +381,120 @@ class EvidenceTests(unittest.TestCase):
         parent.symlink_to(outside.parent, target_is_directory=True)
         self.assertIn('Symlink or reparse point', self.report('elsewhere/planned.md', rc=2))
         self.assertEqual(outside.read_bytes(), b'# External\n')
+
+    def test_current_rejects_historical_red_and_partial_green_accepts_whole_scope(self):
+        self.add_link(self.record('s02-red', code='raise SystemExit(1)'))
+        self.src.write_text('a = 2\n', encoding='utf-8')
+        self.add_link(self.record('s02-green'))
+        (self.root / 'test_jobs.py').write_text('# expanded tests\n', encoding='utf-8')
+        self.add_link(self.record('whole-scope', code="from pathlib import Path; Path('observed').touch()"))
+        prefix = '../my%20trace.md#sdd-check-'
+        red, green, whole = (prefix + name for name in ('s02-red', 's02-green', 'whole-scope'))
+        (self.root / 'observed').unlink()
+        files = {p: p.read_bytes() for p in self.root.rglob('*') if p.is_file()}
+
+        full = self.verify()
+        rejected = self.select(red, green, rc=1)
+        self.assertEqual(rejected.pop('current_selection'), {
+            'status': 'BLOCKED', 'claims': [
+                {'target': red, 'status': 'BLOCKED', 'reasons': [
+                    'Historical child exit 1', 'jobs.py: CHANGED', 'test_jobs.py: CHANGED']},
+                {'target': green, 'status': 'BLOCKED', 'reasons': ['test_jobs.py: CHANGED']}]})
+        self.assertEqual(rejected, full)
+        accepted = self.select(whole, summary=True)
+        self.assertEqual(accepted.pop('current_selection'), {'status': 'CONFIRMED', 'claims': [
+            {'target': whole, 'status': 'CONFIRMED', 'reasons': []}]})
+        self.assertEqual(accepted, self.verify(summary=True))
+        report = self.report('design/review.md', current=(whole,))
+        self.assertEqual(self.report('design/review.md', current=('auto',)), report)
+        self.assertEqual(self.select('auto'), self.select(whole))
+        self.assertEqual(self.select('auto', summary=True), self.select(whole, summary=True))
+        rows = self.review_table_rows(report)
+        self.assertEqual(sum(row[0] == 'Recorded check' for row in rows), 3)
+        self.assertIn('Selected record file identities', report)
+        self.assertIn('**CONFIRMED**', report)
+        self.assertIn("Each selected record's declared files match its recorded start", report)
+        self.assertIn('Whole-scope contract coverage, environment and independence require review', report)
+        blocked_report = self.report(rc=1, current=(red,))
+        self.assertIn('**BLOCKED**', blocked_report)
+        self.assertIn('jobs.py: CHANGED', blocked_report)
+        self.assertIn('Historical child exit `1`', blocked_report)
+        self.assertNotIn('**CONFIRMED**', blocked_report)
+        self.assertEqual({p: p.read_bytes() for p in self.root.rglob('*') if p.is_file()}, files)
+
+    def test_current_rejects_nonzero_all_match_and_changes_during_a_restored_run(self):
+        self.add_link(self.record('red', code='raise SystemExit(7)'))
+        self.add_link(self.record('changed', code="from pathlib import Path; Path('jobs.py').write_text('different')"))
+        self.src.write_text('a = 1\n', encoding='utf-8')
+        base = '../my%20trace.md#sdd-check-'
+        before = self.verify()
+        self.assertTrue(all(set(row['sources'].values()) == {'MATCH'} for row in before['links']))
+        red, changed = self.select(base + 'red', base + 'changed', rc=1)['current_selection']['claims']
+        self.assertEqual(red['reasons'], ['Historical child exit 7'])
+        self.assertEqual(changed['reasons'], ['Recorded start/end differences: jobs.py'])
+        self.assertEqual(self.select('auto', rc=1)['current_selection'], {'status': 'BLOCKED', 'claims': []})
+        report = self.report(rc=1, current=('auto',))
+        self.assertIn('No linked records meet the selected file-identity check', report)
+        self.assertIn('Recorded start/end differences: `jobs.py`', report)
+        self.assertNotIn('**CONFIRMED**', report)
+        (self.root / 'test_jobs.py').unlink()
+        _, missing = self.select(base + 'red', base + 'changed', rc=1)['current_selection']['claims']
+        self.assertIn('test_jobs.py: MISSING', missing['reasons'])
+
+    def test_current_selects_only_saved_generated_records(self):
+        linked = '../my%20trace.md#sdd-check-linked'
+        self.add_link(self.record('linked'))
+        self.record('not-linked')
+        self.add_link({'link': '[ordinary](../my%20trace.md#existing-trace)'})
+        choices = ('../my%20trace.md#sdd-check-not-linked', '../my%20trace.md#existing-trace',
+                   'https://example.test/trace.md#sdd-check-linked', linked + '?unexpected',
+                   '../../outside.md#sdd-check-linked')
+        for target in choices:
+            with self.subTest(target=target):
+                result = self.select(target, rc=2)
+                self.assertEqual(result['status'], 'VERIFIED')
+                selection = result['current_selection']
+                self.assertEqual(selection['status'], 'INVALID')
+                claim, = selection['claims']
+                self.assertEqual(claim['status'], 'INVALID')
+                self.assertTrue(claim['reasons'])
+        self.add_link({'link': '[dangling](../my%20trace.md#sdd-check-absent)'})
+        selected = self.select(linked, rc=2)
+        self.assertEqual(selected['status'], 'UNVERIFIED')
+        self.assertEqual(selected['current_selection']['status'], 'INVALID')
+        self.assertIn('MISSING_ANCHOR', self.select('../my%20trace.md#sdd-check-absent', rc=2)
+                      ['current_selection']['claims'][0]['reasons'][0])
+        self.doc.unlink()
+        self.assertEqual(self.select(linked, rc=2)['current_selection']['status'], 'INVALID')
+
+    def test_current_deduplicates_canonical_aliases_but_keeps_distinct_logs(self):
+        self.add_link(self.record('original'))
+        self.log = self.root / 'second.md'
+        self.log.touch()
+        self.add_link(self.record('original'))
+        original = '../my%20trace.md#sdd-check-original'
+        alias = '.././my%20trace.md#%73dd-check-original'
+        self.add_link({'link': f'[alias]({alias})'})
+        second = '../second.md#sdd-check-original'
+        result = self.select(alias, original, alias, second)
+        self.assertEqual(result['current_selection']['status'], 'CONFIRMED')
+        self.assertEqual([row['target'] for row in result['current_selection']['claims']], [original, second])
+        self.assertEqual(len(result['links']), 3)
+        self.record('unlinked')
+        self.assertEqual(self.select('auto')['current_selection'], result['current_selection'])
+
+    def test_current_auto_rejects_multiple_selectors_and_preserves_reference_failures(self):
+        self.add_link(self.record('original'))
+        link = '../my%20trace.md#sdd-check-original'
+        for targets in (('auto', link), (link, 'auto'), ('auto', 'auto')):
+            with self.subTest(targets=targets):
+                selection = self.select(*targets, rc=2)['current_selection']
+                self.assertEqual(selection['status'], 'INVALID')
+                self.assertIn('Use --current auto by itself', selection['claims'][0]['reasons'])
+        self.add_link({'link': '[dangling](../my%20trace.md#sdd-check-absent)'})
+        auto = self.select('auto', rc=2)
+        self.assertEqual(auto['status'], 'UNVERIFIED')
+        self.assertEqual(auto['current_selection']['status'], 'INVALID')
 
     def test_duplicate_id_never_reruns_and_digest_tampering_is_visible(self):
         self.add_link(self.record(code="print('original-value')"))

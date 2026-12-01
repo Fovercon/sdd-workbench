@@ -17,6 +17,7 @@ existing project workflow with invocation-specific output and tested identities.
 - [Use the generated reference](#use-the-generated-reference)
 - [Verify the references actually saved](#verify-the-references-actually-saved)
 - [Render a review fragment](#render-a-review-fragment)
+- [Check selected record file identities](#check-selected-record-file-identities)
 
 ## Save the actual check
 
@@ -150,8 +151,8 @@ exit, each declared file's current state against the recorded starting identity,
 and any recorded start/end differences. The rows cover the declared paths of
 each linked observation. Identical rows for the same linked
 observation appear once. Reference and read diagnostics stay visible. Ordinary
-links alone produce no check rows. The exit code still describes the reference
-check. This output mode is separate from `--summary`.
+links alone produce no check rows. Without `--current`, the exit code describes
+the reference check. This output mode is separate from `--summary`.
 
 When authorized, insert the four-column table into the existing
 `Verification Evidence` section. The original record carries stdout, stderr
@@ -160,3 +161,34 @@ Retain project-required inline evidence and frozen bytes. The comparisons
 apply to the listed paths as read during verification. The reviewer judges
 current contract coverage, environment, and any fresh or independent checks
 needed for the decision.
+
+## Check selected record file identities
+
+```sh
+python3 /path/to/sdd-implement-slice/scripts/evidence.py verify \
+  --root . --document design/tasks.md --report-from design/review.md \
+  --current auto
+```
+
+`--current auto` selects every linked record that meets the checks below. Use
+it by itself. To check specific records, repeat `--current` with saved link
+targets relative to `--document`. Aliases of the same log and anchor select
+one record. Each target must resolve to a generated record already linked in
+that document. Selection checks the complete results before formatting.
+
+- `CONFIRMED` (exit 0) means every selected child exited 0, every declared file
+  matched its recorded start when read, and no selected record showed a
+  start/end identity difference.
+- `BLOCKED` (exit 1) reports why a complete selected record cannot support
+  that file-identity statement. In auto mode it means no linked records met
+  the checks. The selection is empty, and the historical rows stay visible.
+- `INVALID` (exit 2) means a reference or selection could not be verified.
+  A failed reference check takes precedence over selection results.
+
+JSON modes include `current_selection` with the combined status, selected
+targets and their reasons. Markdown keeps the historical rows and adds the
+selection result. Promote only the command's own stdout with exit 0 as the
+file-identity statement. Keep diagnostics for a blocked or invalid selection.
+Historical records can still support a narrower tested behavior after declared
+files change. Current contract coverage, environment, and independent proof
+remain review decisions.

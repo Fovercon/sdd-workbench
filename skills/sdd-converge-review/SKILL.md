@@ -69,11 +69,13 @@ Prefer current, reproducible evidence. Run safe, relevant checks when the user's
 
 For bundled check records, the read-only [review fragment renderer](../sdd-implement-slice/references/evidence-records.md#render-a-review-fragment)
 generates historical exits and current per-file comparisons directly from the
-records. Use its stdout as the evidence portion of the authorized existing review
-or reply, and make contract coverage decisions from those facts. Select the real
-report location for its links. Keep required self-contained fields and frozen
-records. If this helper is unavailable or the project uses another capture format,
-use that established evidence instead.
+records. For current-file identity statements, use `verify --current auto` with
+`--report-from` set to the real report location. The controller takes the command's
+original stdout and exit 0 as the factual evidence portion; the reviewer supplies
+contract coverage and findings against it. A blocked or invalid selection stays
+a recorded gap with its diagnostics and historical rows. Keep required
+self-contained fields and frozen records. If this helper is unavailable or the
+project uses another capture format, use that established evidence instead.
 
 Select verification in proportion to risk:
 
