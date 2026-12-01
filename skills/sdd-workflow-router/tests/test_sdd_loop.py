@@ -340,6 +340,18 @@ class DispatchGate(LoopFixture):
         self.precondition["required_acceptance"] = ["AC-2"]
         self.dispatch(2)
 
+    def test_broader_recorded_proof_can_support_its_declared_consumed_scope(self):
+        proof = self.approve_proof()
+        self.artifact("unrelated.py", "other behavior")
+        proof["sources"]["unrelated.py"] = loop.file_hash(self.root, "unrelated.py")
+        proof["baseline"] = loop.source_identity(
+            loop.identities(self.state, self.root)["contract"], proof["sources"])
+        self.dispatch(0)
+        (self.root / "unrelated.py").write_text("unrelated later work")
+        self.dispatch(0)
+        (self.root / "test.py").write_text("changed required oracle")
+        self.assertEqual(self.dispatch(1)["reason"], "PROOF_STALE")
+
     def test_missing_source_scope_or_acceptance_cannot_pass(self):
         proof = self.approve_proof()
         del proof["sources"]["test.py"]

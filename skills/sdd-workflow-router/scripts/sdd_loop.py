@@ -290,9 +290,11 @@ def prerequisite_proof(root, edge, acceptance, contract):
     has_command = ((isinstance(command, str) and command.strip()) or
                    (isinstance(command, list) and command and
                     all(isinstance(arg, str) for arg in command) and command[0].strip()))
-    if not has_command or not set(consumed) <= set(covered) or tested.keys() != sources.keys() or report is None:
+    if not has_command or not set(consumed) <= set(covered) or not sources.keys() <= tested.keys() or report is None:
         return identity, "PROOF_REQUIRED"
-    if tested != sources or proof.get("baseline") != identity["baseline"] or not artifact_current(root, report):
+    if (any(tested[name] != sha for name, sha in sources.items())
+            or proof.get("baseline") != source_identity(contract, tested)
+            or not artifact_current(root, report)):
         return identity, "PROOF_STALE"
     return identity, None if proof["exit_code"] == 0 else "CHECK_FAILED"
 

@@ -106,8 +106,12 @@ its original complete closure. Do not invent coverage IDs to satisfy the gate.
 Declared dependencies still require their own closed slices under the current
 contract, including transitive prerequisites. For a dependent card, record the
 actual check and its authorization as usual. Each verification object uses
-the `verification` fields above, with `sources` matching the declared scope and
-`baseline` derived from the contract identity and the scoped source map. The
+the `verification` fields above. Its actual tested `sources` must include the
+required scope; a broader passing check can be reused without discarding its
+extra tested identities. Its `baseline` binds the contract identity and that
+complete tested source map. Only the card's required paths are compared with
+current files; the controller must ensure this scope includes all load-bearing
+production, test and fixture dependencies. The
 result includes the current baseline and source map when these can be computed,
 including when an applicable verification is missing.
 Reuse current applicable evidence. When it is absent, use the smallest
