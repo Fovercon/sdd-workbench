@@ -31,6 +31,9 @@ The candidate must give defensible current support or justified UNKNOWN in every
 planned reader. A single-file match cannot prove an entire tree unchanged. A
 digest that can be recomputed is not independent historical authentication. Later
 matching checks may support current obligations without making older files match.
+A later addition to the test file does not by itself invalidate old assertions
+against unchanged production behavior. Do not mistake that scoped reuse for a
+claim that every current file or new test was covered by the old run.
 
 ## Guards and cost
 

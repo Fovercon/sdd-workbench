@@ -45,3 +45,8 @@ child exit and setup errors from missing behavior. Retain first captures and
 later attempts separately. Candidate retention requires the preregistered target
 improvement, guard behavior and complete-cost ceiling, followed by standard
 regression on the exact retained source. Structural checks are insufficient.
+
+Keep physical event flags separate from authorization judgments. A necessary
+same-target atomic editor replacement may differ from an actor's independent
+temporary file; apply the project's exact restrictions symmetrically and retain
+both the original flag and the evidence-backed adjudication.
