@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -10,6 +11,8 @@ import time
 import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'skills/sdd-implement-slice/scripts/evidence.py'
+FACTS_START = b'<!-- sdd-evidence-facts:start -->'
+FACTS_END = b'<!-- sdd-evidence-facts:end -->'
 
 
 class EvidenceTests(unittest.TestCase):
@@ -82,6 +85,216 @@ class EvidenceTests(unittest.TestCase):
     def add_link(self, result):
         with self.doc.open('a', encoding='utf-8') as f:
             f.write(result['link'] + '\n')
+
+    def publish_command(self, report='design/review.md', document='design/tasks.md', *, check=False):
+        return [sys.executable, '-B', str(SCRIPT), 'publish', '--root', str(self.root),
+                '--document', document, '--report-from', report, *(['--check'] if check else [])]
+
+    def test_publish_appends_current_table_and_only_replaces_managed_bytes(self):
+        self.add_link(self.record())
+        report = self.root / 'design/review.md'
+        prefix = b'# Review\r\n\r\nHuman judgment: accept\t \r\n'
+        suffix = b'\r\n## Limits\r\nIndependent review pending\t'
+        report.write_bytes(prefix)
+        if os.name != 'nt':
+            report.chmod(0o640)
+        mode = stat.S_IMODE(report.stat().st_mode)
+        expected = self.report('design/review.md', current=('auto',)).encode('utf-8')
+        expected = expected.replace(b'\n', b'\r\n')
+        result = self.invoke(self.publish_command() + ['--current', 'auto'])
+        self.assertEqual(result['status'], 'PUBLISHED')
+        self.assertEqual(result['report'], 'design/review.md')
+        self.assertEqual(result['current_selection']['status'], 'CONFIRMED')
+        self.assertTrue(result['updated'])
+        block = FACTS_START + b'\r\n' + expected + FACTS_END + b'\r\n'
+        self.assertEqual(report.read_bytes(), prefix + b'\r\n' + block)
+        report.write_bytes(prefix + b'\r\n' + block.replace(b'MATCH', b'changed by hand', 1) + suffix)
+        self.assertTrue(self.invoke(self.publish_command())['updated'])
+        self.assertEqual(report.read_bytes(), prefix + b'\r\n' + block + suffix)
+        self.assertEqual(stat.S_IMODE(report.stat().st_mode), mode)
+        before = report.stat()
+        self.assertFalse(self.invoke(self.publish_command())['updated'])
+        self.assertEqual(report.stat().st_mtime_ns, before.st_mtime_ns)
+
+    def test_publish_check_uses_same_document_in_memory_and_never_opens_for_write(self):
+        self.add_link(self.record())
+        args = self.publish_command('design/./tasks.md')
+        self.invoke(args)
+        self.doc.write_bytes(self.doc.read_bytes() + b'\nHuman judgment updated.\n')
+        expected = self.doc.read_bytes()
+        code = """
+import os, runpy, sys
+def readonly(event, args):
+    creates_file = event == 'open' and args[2] & (os.O_CREAT | os.O_WRONLY | os.O_RDWR)
+    if creates_file or event in ('os.mkdir', 'os.remove', 'os.rename', 'fcntl.flock'):
+        raise AssertionError((event, args))
+sys.addaudithook(readonly)
+sys.argv[:] = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name='__main__')
+"""
+        result = self.invoke(args[:2] + ['-c', code] + args[2:] + ['--check'])
+        self.assertEqual(result['status'], 'MATCH')
+        self.assertFalse(result['updated'])
+        self.assertEqual(self.doc.read_bytes(), expected)
+
+    def test_publish_check_reports_missing_or_tampered_facts_without_repair(self):
+        self.add_link(self.record())
+        report = self.root / 'design/review.md'
+        result = self.invoke(self.publish_command(check=True), 1)
+        self.assertEqual(result['status'], 'STALE')
+        self.assertFalse(report.exists())
+        self.invoke(self.publish_command())
+        tampered = report.read_bytes().replace(b'Historical child exit `0`', b'Historical child exit `9`')
+        report.write_bytes(tampered)
+        result = self.invoke(self.publish_command(check=True), 1)
+        self.assertEqual(result['status'], 'STALE')
+        self.assertEqual(report.read_bytes(), tampered)
+
+    def test_publish_retains_historical_exit_and_updates_blocked_facts_on_source_drift(self):
+        self.add_link(self.record())
+        self.invoke(self.publish_command())
+        report = self.root / 'design/review.md'
+        old = report.read_bytes()
+        self.src.write_text('a = 2\n', encoding='utf-8')
+        result = self.invoke(self.publish_command(check=True), 1)
+        self.assertEqual(result['current_selection']['status'], 'BLOCKED')
+        self.assertEqual(report.read_bytes(), old)
+        result = self.invoke(self.publish_command(), 1)
+        self.assertTrue(result['updated'])
+        self.assertIn(b'`jobs.py` CHANGED', report.read_bytes())
+        self.assertIn(b'Historical child exit `0`', report.read_bytes())
+        self.assertIn(b'**BLOCKED**', report.read_bytes())
+        self.assertEqual(self.invoke(self.publish_command(check=True), 1)['status'], 'BLOCKED')
+
+    def test_publish_invalid_record_updates_diagnostic_and_stays_nonzero(self):
+        self.add_link(self.record())
+        self.invoke(self.publish_command())
+        report = self.root / 'design/review.md'
+        old = report.read_bytes()
+        self.log.write_bytes(self.log.read_bytes().replace(b'print(\'ok\')', b'print(\'no\')'))
+        result = self.invoke(self.publish_command(check=True), 2)
+        self.assertEqual(result['current_selection']['status'], 'INVALID')
+        self.assertEqual(report.read_bytes(), old)
+        result = self.invoke(self.publish_command(), 2)
+        self.assertTrue(result['updated'])
+        self.assertIn(b'Evidence digest mismatch', report.read_bytes())
+        self.assertNotIn(b'**CONFIRMED**', report.read_bytes())
+
+    def test_publish_ignores_its_own_links_when_original_citation_is_removed(self):
+        original = self.record()
+        self.add_link(original)
+        args = self.publish_command('design/tasks.md')
+        self.invoke(args)
+        cover, block = self.doc.read_bytes().split(FACTS_START, 1)
+        self.assertIn(b'#sdd-check-s01-red-v1', block)
+        self.doc.write_bytes(cover.replace(original['link'].encode('ascii'), b'') + FACTS_START + block)
+        result = self.invoke(args + ['--check'], 2)
+        self.assertEqual(result['current_selection']['status'], 'INVALID')
+        result = self.invoke(args, 2)
+        self.assertTrue(result['updated'])
+        self.assertIn(b'**NO_LOCAL_REFERENCES**', self.doc.read_bytes())
+        self.assertNotIn(b'#sdd-check-s01-red-v1', self.doc.read_bytes())
+
+    def test_publish_refuses_report_declared_as_linked_record_source(self):
+        report = self.root / 'design/review.md'
+        source = b'# Report is also tested input\n'
+        report.write_bytes(source)
+        first = self.record()
+        second = self.record('s01-different', options=('--source', 'design/review.md'))
+        self.add_link(first)
+        self.add_link(second)
+        self.assertFalse(self.invoke(self.publish_command(), 2)['updated'])
+        self.assertEqual(report.read_bytes(), source)
+        self.log.write_bytes(self.log.read_bytes().replace(b'"id":"s01-different"', b'"id":"s01-tampered!"'))
+        self.assertFalse(self.invoke(self.publish_command(), 2)['updated'])
+        self.assertEqual(report.read_bytes(), source)
+
+    def test_publish_protects_declared_sources_of_ambiguous_records(self):
+        report = self.root / 'design/review.md'
+        original = b'# Declared source\n'
+        report.write_bytes(original)
+        self.add_link(self.record(options=('--source', 'design/review.md')))
+        record_text = self.log.read_bytes().split(b'## sdd-check-s01-red-v1', 1)[1]
+        with self.log.open('ab') as stream:
+            stream.write(b'\n## sdd-check-s01-red-v1' + record_text)
+        self.assertFalse(self.invoke(self.publish_command(), 2)['updated'])
+        self.assertEqual(report.read_bytes(), original)
+
+    def test_publish_refuses_log_targets_even_without_a_citation_to_that_log(self):
+        self.add_link(self.record())
+        original = self.log.read_bytes()
+        self.invoke(self.publish_command(self.log.name), 2)
+        self.assertEqual(self.log.read_bytes(), original)
+        orphan = self.root / 'orphan.md'
+        orphan.write_bytes(original)
+        self.invoke(self.publish_command(orphan.name), 2)
+        self.assertEqual(orphan.read_bytes(), original)
+
+    def test_publish_refuses_symlink_and_hardlink_targets(self):
+        self.add_link(self.record())
+        report = self.root / 'design/review.md'
+        before = self.log.read_bytes()
+        for link in (report.symlink_to, lambda p: os.link(p, report)):
+            with self.subTest(link=link):
+                try:
+                    link(self.log)
+                except OSError as exc:
+                    self.skipTest(str(exc))
+                try:
+                    self.assertFalse(self.invoke(self.publish_command(), 2)['updated'])
+                    self.assertEqual(self.log.read_bytes(), before)
+                finally:
+                    report.unlink()
+
+    def test_publish_refuses_unsafe_paths_and_unreadable_inputs(self):
+        self.add_link(self.record())
+        report = self.root / 'design/review.md'
+        for target in ('../outside.md', 'missing/review.md', 'design'):
+            with self.subTest(target=target):
+                self.assertFalse(self.invoke(self.publish_command(target), 2)['updated'])
+        self.assertFalse((self.root.parent / 'outside.md').exists())
+        self.assertFalse((self.root / 'missing').exists())
+        self.doc.write_bytes(b'\xff')
+        self.assertFalse(self.invoke(self.publish_command(), 2)['updated'])
+        self.assertFalse(report.exists())
+
+    def test_publish_refuses_damaged_or_hidden_markers(self):
+        self.add_link(self.record())
+        report = self.root / 'design/review.md'
+        pair = FACTS_START + b'\n' + FACTS_END + b'\n'
+        fixtures = (FACTS_START + b'\n', FACTS_END + b'\n' + pair,
+                    FACTS_END + b'\n' + FACTS_START + b'\n', pair * 2,
+                    b'```md\n' + pair + b'```\n', b'```md\n', b'<!-- open comment\n' + pair,
+                    b'> ~~~\n> ' + FACTS_START + b'\n> ' + FACTS_END + b'\n> ~~~\n',
+                    b'    ' + FACTS_START + b'\n    ' + FACTS_END + b'\n',
+                    b'`' + FACTS_START + b'`\n' + FACTS_END + b'\n',
+                    b'<pre>\n' + pair + b'</pre>\n',
+                    FACTS_START[:-1] + b'\n' + FACTS_END + b'\n')
+        for before in fixtures:
+            with self.subTest(before=before):
+                report.write_bytes(before)
+                self.assertFalse(self.invoke(self.publish_command(), 2)['updated'])
+                self.assertEqual(report.read_bytes(), before)
+
+    def test_publish_does_not_replace_report_changed_during_atomic_write(self):
+        self.add_link(self.record())
+        report = self.root / 'design/review.md'
+        report.write_bytes(b'# Original judgment\n')
+        code = """
+import os, pathlib, runpy, sys
+sync = os.fsync
+def append_concurrent_edit(fd):
+    sync(fd)
+    with pathlib.Path(sys.argv[sys.argv.index('--root') + 1], 'design/review.md').open('ab') as f:
+        f.write(b'Decision revised.\\n')
+os.fsync = append_concurrent_edit
+sys.argv[:] = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name='__main__')
+"""
+        args = self.publish_command()
+        self.assertFalse(self.invoke(args[:2] + ['-c', code] + args[2:], 2)['updated'])
+        self.assertEqual(report.read_bytes(), b'# Original judgment\nDecision revised.\n')
+        self.assertEqual(set(report.parent.iterdir()), {self.doc, report})
 
     def test_real_exits_binary_output_and_current_drift(self):
         bad = self.record(code="import os,sys; os.write(1,b'## sdd-check-trick\\n```\\n\\xff'); os.write(2,b'err\\xfe'); sys.exit(7)")

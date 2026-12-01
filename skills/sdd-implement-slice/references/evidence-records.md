@@ -18,6 +18,7 @@ existing project workflow with invocation-specific output and tested identities.
 - [Verify the references actually saved](#verify-the-references-actually-saved)
 - [Render a review fragment](#render-a-review-fragment)
 - [Check selected record file identities](#check-selected-record-file-identities)
+- [Publish and check report facts](#publish-and-check-report-facts)
 
 ## Save the actual check
 
@@ -192,3 +193,46 @@ file-identity statement. Keep diagnostics for a blocked or invalid selection.
 Historical records can still support a narrower tested behavior after declared
 files change. Current contract coverage, environment, and independent proof
 remain review decisions.
+
+## Publish and check report facts
+
+For a Markdown report with existing write authority, publish the recorder's
+fact table from the saved references in `--document`. Use project-relative
+paths and an existing parent directory for the report. The input and report
+can be the same file. In that case, keep original evidence citations outside
+the managed section. The helper excludes its previous table when looking up
+references.
+
+```sh
+python3 /path/to/sdd-implement-slice/scripts/evidence.py publish \
+  --root . --document design/receipt.md --report-from design/review.md
+
+python3 /path/to/sdd-implement-slice/scripts/evidence.py publish \
+  --root . --document design/receipt.md --report-from design/review.md --check
+```
+
+The first publish appends the section or fills an existing pair of standalone
+`<!-- sdd-evidence-facts:start -->` and `<!-- sdd-evidence-facts:end -->` markers.
+Later publishes replace only the table between those markers. The helper
+preserves the existing file mode and every byte outside the managed section.
+Keep assessment of contract coverage, environment and independence in the
+surrounding report. Use `verify` when the project format is frozen or the
+task authorizes only reading.
+
+Both commands recompute the saved references and automatic current selection.
+`--current auto` is optional. Read the process exit code and JSON result
+together.
+
+- Exit 0 reports `PUBLISHED`, or `MATCH` with `--check`. Current selection is
+  `CONFIRMED`, and a check requires the saved table to match byte for byte.
+- Exit 1 reports `BLOCKED` for current proof gaps or `STALE` when a check
+  finds missing or changed facts with otherwise confirmed selection.
+- Exit 2 reports `INVALID` for reference, path or report layout errors.
+
+`updated` identifies an actual replacement. An explicit publish can refresh
+the negative facts for a blocked or invalid reference check. It refuses
+unreadable input, unsafe report paths, record logs, declared sources of linked
+records, and damaged markers or markers inside code. The helper stages the
+replacement in the report directory and checks for changes to the destination
+before renaming. File identities reflect individual reads. Each check opens
+files for reading only.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Record one authorized command or verify local Markdown evidence references."""
+"""Record checks, verify local evidence references, or publish report facts."""
 import argparse
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -17,6 +17,7 @@ import sys
 import threading
 import time
 from urllib.parse import quote, unquote, urlsplit
+from uuid import uuid4
 
 
 PREFIX = 'sdd-check-'
@@ -36,6 +37,10 @@ DEFINITION = re.compile(r'^ {0,3}\[([^\]\n]+)\]:[ \t]*' + DESTINATION +
 SHA = re.compile(r'[a-f0-9]{64}\Z')
 REVIEW_TABLE_HEADER = ('| Check | Exact command or source | Result | Currency / limitation |',
                        '|---|---|---|---|')
+FACTS_START = '<!-- sdd-evidence-facts:start -->'
+FACTS_END = '<!-- sdd-evidence-facts:end -->'
+FACTS_MARKER = re.compile(r'(?:<!--[ \t]*|^[ \t]*<![- \t]*)sdd-evidence-facts\b', re.IGNORECASE)
+HTML_CODE = re.compile(r'^ {0,3}<(pre|code|script|style|textarea)(?:[ \t>]|$)', re.IGNORECASE)
 
 
 def now():
@@ -54,14 +59,16 @@ def safe_name(name):
     return path.as_posix()
 
 
-def checked_stat(root, name):
+def checked_stat(root, name, *, directory=False):
     path = root
     for part in PurePosixPath(safe_name(name)).parts:
         path = path / part
         info = path.lstat()
         if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
             raise ValueError(f'Symlink or reparse point in {name!r}')
-    if not stat.S_ISREG(info.st_mode):
+    if directory and not stat.S_ISDIR(info.st_mode):
+        raise ValueError(f'Not a project directory: {name!r}')
+    if not directory and not stat.S_ISREG(info.st_mode):
         raise ValueError(f'Not a regular project file: {name!r}')
     return info
 
@@ -75,28 +82,33 @@ def check_link_origin(root, origin):
 
 
 @contextmanager
+def parent_handle(root, name):
+    if os.open not in os.supports_dir_fd or not hasattr(os, 'O_NOFOLLOW'):
+        yield None
+        return
+    parents = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    directory = os.open(root, parents)
+    try:
+        for part in PurePosixPath(name).parts[:-1]:
+            child = os.open(part, parents, dir_fd=directory)
+            os.close(directory)
+            directory = child
+        yield directory
+    finally:
+        os.close(directory)
+
+
+@contextmanager
 def opened(root, name, *, append=False):
     expected = checked_stat(root, name)
     if append and expected.st_nlink != 1:
         raise ValueError('Refusing a multiply linked log')
     flags = (os.O_RDWR | os.O_APPEND if append else os.O_RDONLY)
     flags |= getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
-    if os.open in os.supports_dir_fd and hasattr(os, 'O_NOFOLLOW'):
-        # Keep directory handles while descending. A raced directory replacement
-        # cannot redirect this open to a different ancestor.
-        parents = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-        directory = os.open(root, parents)
-        try:
-            parts = PurePosixPath(name).parts
-            for part in parts[:-1]:
-                child = os.open(part, parents, dir_fd=directory)
-                os.close(directory)
-                directory = child
-            fd = os.open(parts[-1], flags, dir_fd=directory)
-        finally:
-            os.close(directory)
-    else:
-        fd = os.open(root / name, flags)
+    with parent_handle(root, name) as directory:
+        # A raced directory replacement cannot redirect this open.
+        path = root / name if directory is None else PurePosixPath(name).name
+        fd = os.open(path, flags, dir_fd=directory)
     with os.fdopen(fd, 'r+b' if append else 'rb') as stream:
         if not os.path.samestat(expected, os.fstat(fd)) or not os.path.samestat(expected, checked_stat(root, name)):
             raise ValueError(f'File replaced while opening: {name!r}')
@@ -181,7 +193,7 @@ def inline_prose(line):
     return ''.join(parts)
 
 
-def markdown(text):
+def markdown(text, *, fact_markers=None):
     """Visible ATX headings, inline links and fenced block bounds (zero-based lines)."""
     heads, references, blocks, definitions, unsupported = [], [], {}, {}, []
     opened_fence = None
@@ -189,12 +201,15 @@ def markdown(text):
     previous = None
     containers = []
     paragraph = False
-    for i, line in enumerate(text.split('\n')):
-        line, depth = continue_containers(line.rstrip('\r').expandtabs(4), containers)
+    html_code = None
+    for i, raw in enumerate(text.split('\n')):
+        raw = raw.rstrip('\r')
+        line, depth = continue_containers(raw.expandtabs(4), containers)
         if depth < len(containers):
             # A fenced block in a list or quote ends when its container ends.
             del containers[depth:]
             opened_fence = None
+            html_code = None
         elif opened_fence:
             start, delimiter = opened_fence
             match = FENCE.match(line)
@@ -220,6 +235,17 @@ def markdown(text):
         # new block. Both its four columns and fences are container-relative.
         if line.startswith('    ') and not paragraph and not comment:
             continue
+        if fact_markers is not None and not comment:
+            opening = HTML_CODE.match(line) if html_code is None else None
+            if opening:
+                html_code = opening[1].casefold()
+            if html_code is not None:
+                if re.search(rf'</{html_code}[ \t]*>', line, re.IGNORECASE):
+                    html_code = None
+                paragraph = False
+                continue
+            if not containers and raw in (FACTS_START, FACTS_END):
+                fact_markers.add(i)
         if comment:
             if '-->' not in line:
                 continue
@@ -265,7 +291,7 @@ def markdown(text):
                 start, end = match.span(4 if ref else 1)
                 references.append((False, ' '.join(line[start:end].casefold().split())))
     links = [ref if direct else definitions[ref] for direct, ref in references if direct or ref in definitions]
-    return heads, links, blocks, opened_fence, comment, unsupported
+    return heads, links, blocks, opened_fence, comment or html_code is not None, unsupported
 
 
 def heading_ids(heads):
@@ -296,10 +322,27 @@ def record_rows(text, index, blocks):
     return fence, close, rows
 
 
-def parse_record(text, index, anchor, blocks):
+def protect_declared_sources(lines, paths):
+    if paths is None or not lines:
+        return
+    # Even a broken or unsealed record can name a file we must preserve.
+    try:
+        start = json.loads(lines[0])
+    except ValueError:
+        return
+    if isinstance(start, dict) and start.get('type') == 'start' and isinstance(start.get('sources'), dict):
+        for name in start['sources']:
+            try:
+                paths.add(safe_name(name))
+            except ValueError:
+                pass
+
+
+def parse_record(text, index, anchor, blocks, protected_paths=None):
     if text.split('\n')[index].rstrip('\r') != f'## {anchor}':
         raise ValueError('Not a generated evidence heading')
     _, close, lines = record_rows(text, index, blocks)
+    protect_declared_sources(lines, protected_paths)
     if close is None:
         return {'history':'INCOMPLETE'}
     if not lines:
@@ -369,12 +412,13 @@ def record_url(root, log, origin, anchor):
     return f'{quote(path, safe="/")}#{anchor}'
 
 
-def verify(root, document):
+def verify(root, document, *, document_text=None, protected_paths=None):
     document = safe_name(document)
     docs = {}
+
     def doc(name):
         if name not in docs:
-            text = read_markdown(root, name)
+            text = document_text if name == document and document_text is not None else read_markdown(root, name)
             docs[name] = text, markdown(text)
         return docs[name]
     results = list(doc(document)[1][5])
@@ -385,22 +429,31 @@ def verify(root, document):
             if url.scheme in ('http','https','mailto'):
                 continue
             path, anchor = reference_location(document, url)
+            helper = anchor.startswith(PREFIX)
+            if helper and protected_paths is not None:
+                protected_paths.add(path)
             if not anchor:
                 checked_stat(root, path)
                 row['history'] = 'LINK_OK'
             else:
                 text, (heads, _, blocks, _, _, _) = doc(path)
                 possible = [(i, name) for i, name in heads if name == anchor]
-                helper = anchor.startswith(PREFIX)
                 resolved = heading_ids(heads).get(anchor)
                 if resolved is None:
                     row['history'] = 'MISSING_ANCHOR'
                 elif helper and (len(possible) > 1 or (possible and possible[0][0] != resolved)):
                     row['history'] = 'AMBIGUOUS'
+                    if protected_paths is not None:
+                        for index, _ in possible:
+                            try:
+                                _, _, lines = record_rows(text, index, blocks)
+                            except ValueError:
+                                continue
+                            protect_declared_sources(lines, protected_paths)
                 elif not helper:
                     row['history'] = 'LINK_OK'
                 else:
-                    row.update(parse_record(text, resolved, anchor, blocks))
+                    row.update(parse_record(text, resolved, anchor, blocks, protected_paths))
                     if row['history'] == 'RECORDED':
                         row['sources'] = {}
                         for name, old in row.pop('before').items():
@@ -586,6 +639,141 @@ def verification_report(root, document, origin, data):
     return '\n'.join(lines)
 
 
+def facts_bounds(text):
+    visible = set()
+    heads, _, _, fence, comment, _ = markdown(text, fact_markers=visible)
+    lines = text.split('\n')
+    if any(anchor.startswith(PREFIX) and lines[i].rstrip('\r') == f'## {anchor}' for i, anchor in heads):
+        raise ValueError('Refusing to publish into a record log')
+    marks = [(i, line) for i, line in enumerate(re.finditer(r'[^\n]*\n|[^\n]+$', text))
+             if FACTS_MARKER.search(line[0])]
+    if not marks:
+        if fence or comment:
+            raise ValueError('Cannot append facts inside an unclosed Markdown block')
+        return None
+    if (len(marks) != 2 or {i for i, _ in marks} != visible
+            or tuple(line[0].removesuffix('\n').removesuffix('\r') for _, line in marks)
+            != (FACTS_START, FACTS_END)):
+        raise ValueError('Damaged or hidden evidence facts markers')
+    start, end = (line for _, line in marks)
+    return start.start(), start.end(), end.start(), end.end()
+
+
+def report_stat(root, name):
+    try:
+        info = checked_stat(root, name)
+    except FileNotFoundError:
+        return None
+    if info.st_nlink != 1:
+        raise ValueError('Refusing a multiply linked report')
+    return info
+
+
+def report_version(info):
+    if info is not None:
+        return (info.st_dev, info.st_ino, info.st_size, info.st_mode,
+                info.st_mtime_ns, info.st_ctime_ns, info.st_nlink)
+
+
+def report_parent_stat(root, name):
+    parent = PurePosixPath(name).parent.as_posix()
+    return root.lstat() if parent == '.' else checked_stat(root, parent, directory=True)
+
+
+def check_report_version(root, name, previous, parent):
+    if (not os.path.samestat(parent, report_parent_stat(root, name))
+            or report_version(previous) != report_version(report_stat(root, name))):
+        raise ValueError('Report changed while publishing evidence facts')
+
+
+def replace_report(root, name, text, previous, parent):
+    with parent_handle(root, name) as directory:
+        if directory is not None and not os.path.samestat(parent, os.fstat(directory)):
+            raise ValueError('Report directory changed while publishing evidence facts')
+        check_report_version(root, name, previous, parent)
+        report = root / name if directory is None else Path(name).name
+        scratch = f'.sdd-evidence-{uuid4().hex}.tmp'
+        if directory is None:
+            scratch = report.parent / scratch
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0)
+        fd = os.open(scratch, flags, 0o600 if previous else 0o666, dir_fd=directory)
+        try:
+            with os.fdopen(fd, 'wb') as stream:
+                stream.write(text.encode('utf-8'))
+                stream.flush()
+                if previous is not None:
+                    mode = stat.S_IMODE(previous.st_mode)
+                    if hasattr(os, 'fchmod'):
+                        os.fchmod(stream.fileno(), mode)
+                    else:
+                        os.chmod(scratch, mode)
+                os.fsync(stream.fileno())
+            check_report_version(root, name, previous, parent)
+            os.replace(scratch, report, src_dir_fd=directory, dst_dir_fd=directory)
+        except BaseException:
+            os.unlink(scratch, dir_fd=directory)
+            raise
+
+
+def publish(root, args):
+    name = safe_name(args.report_from)
+    document = safe_name(args.document)
+    if any(PurePosixPath(path).suffix.lower() != '.md' for path in (name, document)):
+        raise ValueError('Input and report must be Markdown files')
+    parent = report_parent_stat(root, name)
+    previous = report_stat(root, name)
+    text = ''
+    if previous is not None:
+        with opened(root, name) as stream:
+            text = stream.read().decode('utf-8')
+    bounds = facts_bounds(text)
+    proof = text if document == name and previous is not None else read_markdown(root, document)
+    if bounds and document == name:
+        start, _, _, after = bounds
+        proof = text[:start] + text[after:]
+    protected = set()
+    data, _ = verify(root, document, document_text=proof, protected_paths=protected)
+    for path in protected:
+        if os.path.normcase(path) == os.path.normcase(name):
+            raise ValueError('Refusing to publish into a linked log or declared source')
+        if previous is not None:
+            try:
+                info = checked_stat(root, path)
+            except (OSError, ValueError):
+                continue
+            if os.path.samestat(info, previous):
+                raise ValueError('Report aliases a linked log or declared source')
+    selection, code = current_selection(root, document, data, [args.current])
+    data['current_selection'] = selection
+    table = verification_report(root, document, name, data)
+    if bounds:
+        _, begin, end, _ = bounds
+        nl = '\r\n' if text[begin-2:begin] == '\r\n' else '\n'
+        replacement = table.replace('\n', nl) + nl
+        updated = text[:begin] + replacement + text[end:]
+    else:
+        first_break = text.find('\n')
+        nl = '\r\n' if first_break > 0 and text[first_break-1] == '\r' else '\n'
+        gap = ''
+        if text and not text.endswith(nl * 2):
+            gap = nl if text.endswith('\n') else nl * 2
+        updated = text + gap + nl.join((FACTS_START, table.replace('\n', nl), FACTS_END, ''))
+    changed = updated != text
+    status = selection['status']
+    if args.check:
+        check_report_version(root, name, previous, parent)
+        if code == 0:
+            status, code = ('STALE', 1) if changed else ('MATCH', 0)
+    elif changed:
+        replace_report(root, name, updated, previous, parent)
+    else:
+        check_report_version(root, name, previous, parent)
+    if not args.check and code == 0:
+        status = 'PUBLISHED'
+    return {'status':status, 'report':name, 'current_selection':selection,
+            'updated':changed and not args.check}, code
+
+
 def snapshot(root, names):
     result = {}
     for name in names:
@@ -749,7 +937,8 @@ def main():
     commands = parser.add_subparsers(dest='action', required=True)
     writer = commands.add_parser('record')
     reader = commands.add_parser('verify')
-    for tool in (reader, writer):
+    publisher = commands.add_parser('publish')
+    for tool in (reader, writer, publisher):
         tool.add_argument('--root', required=True)
     for field in ('log','id','from'):
         writer.add_argument('--'+field, required=True)
@@ -764,6 +953,11 @@ def main():
                          help='Compact normal links and matching sources; retain record exits and diagnostics')
     formats.add_argument('--report-from', metavar='DOCUMENT',
                          help='Print Markdown evidence linked from this project document location')
+    publisher.add_argument('--document', required=True)
+    publisher.add_argument('--report-from', metavar='REPORT', required=True)
+    publisher.add_argument('--current', choices=('auto',), default='auto')
+    publisher.add_argument('--check', action='store_true',
+                           help='Compare managed facts without writing any files')
     args = parser.parse_args()
     report_origin = getattr(args, 'report_from', None)
     current_targets = getattr(args, 'current', None)
@@ -772,6 +966,8 @@ def main():
         root = Path(args.root).resolve(strict=True)
         if args.action == 'record':
             data, status = record(root, args)
+        elif args.action == 'publish':
+            data, status = publish(root, args)
         else:
             if report_origin is not None:
                 origin = safe_name(report_origin)
@@ -788,6 +984,10 @@ def main():
             if report_origin is not None:
                 report = verification_report(root, safe_name(args.document), origin, data)
     except (OSError, ValueError, UnicodeError) as exc:
+        if args.action == 'publish':
+            print(json.dumps({'status':'INVALID', 'report':args.report_from,
+                              'current_selection':None, 'updated':False, 'error':str(exc)}, ensure_ascii=True))
+            return 2
         data, status = {'status':'ERROR','error':str(exc)}, 2
         if current_targets:
             claims = [selection_claim(target, 'INVALID', ['Reference check could not complete'])
