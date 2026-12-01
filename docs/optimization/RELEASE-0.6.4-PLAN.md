@@ -63,11 +63,13 @@
 **Files:** Router `SKILL.md` / `closed-loop-model.md`、Converge/Finish `SKILL.md` 与现有 artifact 模板、维护结果文件。
 
 - [x] RUN 的适用 checkpoint Ready-card 入口使用 invoke 接受实际 worker 结果；没有 CLI worker 的宿主明确使用只读 packet handoff，披露强制边界，不伪造 API。
-- [x] 对 bundled records 且报告写入已授权的 Converge，由控制器在判断段完成后直接 publish；Finish 在消费报告时 `publish --check`，最终修改后复核。纯只读/冻结报告/部分安装沿用已授权项目证据，保留限制。
+- [x] 对 bundled records 且报告写入已授权的 Converge，由直接负责报告的 agent 在判断段完成后自行 publish；仅显式委托时交给指定父控制器；Finish 在消费报告时 `publish --check`，最终修改后复核。纯只读/冻结报告/部分安装沿用已授权项目证据，保留限制。
 - [x] 不复制整个 helper 手册、台账或命令日志；模板只容纳一个受管事实区和必要引用。
 - [x] 独立整体代码与方法审阅，修复实际问题。
 
 ## Task 4: 行为验证和发布
+
+评测发现并修复：7a6c05c 的六个自然收敛会话均读到指引但未发布，其中明确将其留给未指定 controller 的实际案例确立了职责歧义。22b7d70 明确直接报告受托者自行发布/最终检查，仅显式委托交给父控制器。旧六样本原封保留；旧 standard 在35个实际启动试次全部自然结束后终止调度，176个未启动，不混入新源码的完整211。原始评分/用量及中途停止原因保留，不用补跑替换相同条件的失败。
 
 外部材料目录：`/home/wangyuan/.sdd-regression/experiments/controller-execution-064-20261201-h_0z_vx9`。前轮标准候选 `1e2967e` 的运行源与本轮开始 `b2a36a2` 相同，原报告 SHA 与模型身份保留；相同 scorer/corpus/gates/inputs 可作逐项描述性对照，未知成本不补零。
 
