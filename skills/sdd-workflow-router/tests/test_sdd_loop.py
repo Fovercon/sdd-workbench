@@ -1,11 +1,15 @@
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from unittest.mock import patch
 
 SKILL = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("sdd_loop", SKILL / "scripts/sdd_loop.py")
@@ -467,6 +471,7 @@ raise SystemExit(int(sys.argv[1]))
         self.assertIsNone(reply["worker_exit"])
         self.assertFalse(self.witness.exists())
 
+    @unittest.skipUnless(os.name == "posix", "invoke requires POSIX process groups")
     def test_ready_invokes_once_with_exact_gate_packet_and_literal_argument_tail(self):
         self.approve_proof()
         argv = ["0", "--root", "different directory", "--timeout", "bad", "--",
@@ -540,6 +545,16 @@ raise SystemExit(int(sys.argv[1]))
                 self.assertEqual(reply["dispatch"]["status"], "INVALID")
                 self.assert_no_worker(reply)
 
+    def test_timeout_above_maximum_is_invalid_before_launch(self):
+        self.approve_proof()
+        for timeout in ("2000001", str(sys.float_info.max)):
+            with self.subTest(timeout=timeout):
+                _, reply = self.invoke(2, options=[
+                    "--timeout", timeout, "--worker", sys.executable, "child.py", "0",
+                ])
+                self.assertEqual(reply["dispatch"]["status"], "INVALID")
+                self.assert_no_worker(reply)
+
     def test_read_only_commands_reject_invoke_options(self):
         self.checkpoint.write_text(json.dumps(self.state))
         for operation in ("status", "identity", "dispatch"):
@@ -554,19 +569,21 @@ raise SystemExit(int(sys.argv[1]))
                     self.assertEqual(result.stdout, "")
                     self.assertFalse(self.witness.exists())
 
-    def test_later_independent_slice_can_start_with_future_source_and_large_finite_timeout(self):
+    @unittest.skipUnless(os.name == "posix", "invoke requires POSIX process groups")
+    def test_later_independent_slice_can_start_with_future_source_and_maximum_timeout(self):
         self.state["slices"][0]["done"] = False
         self.item["depends_on"] = []
         del self.item["prerequisites"]
         self.state["source_files"].append("future.py")
         _, reply = self.invoke(0, options=[
-            "--timeout", str(sys.float_info.max), "--worker", sys.executable, "child.py", "0",
+            "--timeout", "2000000", "--worker", sys.executable, "child.py", "0",
         ])
         self.assertEqual(reply["dispatch"]["prerequisites"], {})
         self.assertIs(reply["worker_started"], True)
         self.assertTrue(self.witness.exists())
         self.assertFalse((self.root / "future.py").exists())
 
+    @unittest.skipUnless(os.name == "posix", "invoke requires POSIX process groups")
     def test_worker_nonzero_keeps_ready_gate_and_actual_exit(self):
         self.approve_proof()
         _, reply = self.invoke(1, options=[
@@ -577,6 +594,7 @@ raise SystemExit(int(sys.argv[1]))
         self.assertEqual(reply["worker_exit"], 17)
         self.assertTrue(self.witness.exists())
 
+    @unittest.skipUnless(os.name == "posix", "invoke requires POSIX process groups")
     def test_worker_timeout_reaps_worker_and_fails_invoke(self):
         self.approve_proof()
         result, reply = self.invoke(1, options=[
@@ -590,6 +608,7 @@ raise SystemExit(int(sys.argv[1]))
         self.assertIn("child stdout", result.stderr)
         self.assertTrue(self.witness.exists())
 
+    @unittest.skipUnless(os.name == "posix", "invoke requires POSIX process groups")
     def test_start_failure_keeps_ready_gate_without_claiming_worker_ran(self):
         self.approve_proof()
         _, reply = self.invoke(2, options=[
@@ -598,6 +617,118 @@ raise SystemExit(int(sys.argv[1]))
         self.assertEqual(reply["dispatch"]["status"], "READY")
         self.assertTrue(reply["error"])
         self.assert_no_worker(reply)
+
+    def test_unsupported_platform_fails_before_worker_launch(self):
+        self.approve_proof()
+        packet = loop.dispatch(self.state, self.root, "S2", "tasks.md")
+        with patch.object(os, "name", "nt"):
+            reply, exit_code = loop.invoke(packet, self.root, [sys.executable, "child.py", "0"], 5.0)
+        self.assertEqual(exit_code, 2)
+        self.assertEqual(reply["dispatch"]["status"], "READY")
+        self.assertIn("POSIX", reply["error"])
+        self.assert_no_worker(reply)
+
+    @unittest.skipUnless(os.name == "posix", "invoke requires POSIX process groups")
+    def test_packet_larger_than_pipe_can_time_out_when_worker_does_not_read(self):
+        predecessor = "prerequisite-" + "S" * (1024 * 1024)
+        self.state["slices"][0]["id"] = predecessor
+        self.item["depends_on"] = [predecessor]
+        self.item["prerequisites"] = {predecessor: self.precondition}
+        self.approve_proof()
+        self.artifact("idle.py", """
+from pathlib import Path
+from time import sleep
+Path("started.jsonl").touch()
+sleep(5)
+""")
+        _, reply = self.invoke(1, options=[
+            "--timeout", "0.8", "--worker", sys.executable, "idle.py",
+        ])
+        self.assertGreater(len(json.dumps(reply["dispatch"])), 1024 * 1024)
+        self.assertTrue(self.witness.exists())
+        self.assertIs(reply["timed_out"], True)
+        self.assertEqual(reply["worker_exit"], -signal.SIGKILL)
+
+    def invoke_with_descendant(self, mode, expected_exit):
+        self.approve_proof()
+        self.checkpoint.write_text(json.dumps(self.state))
+        self.artifact("descendant.py", """
+from pathlib import Path
+import sys
+from time import monotonic, sleep
+
+print("descendant started", file=sys.stderr, flush=True)
+Path("descendant-started").touch()
+deadline = monotonic() + 10
+while monotonic() < deadline:
+    if Path("release-descendant").exists():
+        Path("descendant-late-write").touch()
+        break
+    sleep(0.01)
+""")
+        self.artifact("parent.py", """
+from pathlib import Path
+import subprocess
+import sys
+from time import monotonic, sleep
+
+subprocess.Popen([sys.executable, "descendant.py"])
+deadline = monotonic() + 10
+while not Path("descendant-started").exists():
+    if monotonic() >= deadline:
+        raise SystemExit(99)
+    sleep(0.01)
+if sys.argv[1] == "complete":
+    raise SystemExit(0)
+while not Path("release-descendant").exists() and monotonic() < deadline:
+    sleep(0.01)
+""")
+        started = self.root / "descendant-started"
+        release = self.root / "release-descendant"
+        late_write = self.root / "descendant-late-write"
+        timeout = "1.5" if mode == "timeout" else "6"
+        args = self.command() + ["--timeout", timeout, "--worker",
+                                 sys.executable, "parent.py", mode]
+        process = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            deadline = time.monotonic() + 4
+            while not started.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertTrue(started.exists(), "nested worker never started")
+            if mode == "interrupt":
+                process.send_signal(signal.SIGTERM)
+            exit_code = process.wait(timeout=4)
+            try:
+                stdout, stderr = process.communicate(timeout=1)
+            except subprocess.TimeoutExpired:
+                release.touch()
+                process.communicate(timeout=3)
+                self.fail(f"stderr remained open after helper exit; late write={late_write.exists()}")
+            release.touch()
+            self.assertFalse(late_write.exists())
+            self.assertEqual(exit_code, expected_exit, stderr)
+            self.assertIn("descendant started", stderr)
+            return json.loads(stdout) if stdout else None
+        finally:
+            release.touch()
+            if process.poll() is None:
+                process.kill()
+            process.communicate(timeout=4)
+
+    @unittest.skipUnless(os.name == "posix", "invoke requires POSIX process groups")
+    def test_completed_worker_cleans_up_descendant_and_releases_inherited_capture(self):
+        reply = self.invoke_with_descendant("complete", 0)
+        self.assertEqual(reply["worker_exit"], 0)
+
+    @unittest.skipUnless(os.name == "posix", "invoke requires POSIX process groups")
+    def test_timed_out_worker_cleans_up_descendant_and_releases_inherited_capture(self):
+        reply = self.invoke_with_descendant("timeout", 1)
+        self.assertIs(reply["timed_out"], True)
+        self.assertEqual(reply["worker_exit"], -signal.SIGKILL)
+
+    @unittest.skipUnless(os.name == "posix", "invoke requires POSIX process groups")
+    def test_sigterm_cleans_up_descendant_and_releases_inherited_capture(self):
+        self.invoke_with_descendant("interrupt", -signal.SIGTERM)
 
 
 if __name__ == "__main__":

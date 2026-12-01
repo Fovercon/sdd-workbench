@@ -3,13 +3,16 @@
 import argparse
 import hashlib
 import json
-import math
+import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
-import tempfile
-import time
+
+
+# POSIX poll() expects a signed millisecond interval.
+MAX_WORKER_TIMEOUT = 2_000_000
 
 
 def digest(value):
@@ -364,29 +367,54 @@ def invoke(packet, root, argv, timeout):
     reply = {"dispatch": packet, "worker_started": False, "worker_exit": None}
     if packet["status"] != "READY":
         return reply, 1 if packet["status"] == "BLOCKED" else 2
+    if os.name != "posix":
+        reply["error"] = "Worker invocation requires POSIX process groups"
+        return reply, 2
+
+    interruption = None
+    communicating = False
+
+    def interrupt(signum, _frame):
+        nonlocal interruption
+        if interruption is None:
+            interruption = signum
+            if communicating:
+                raise KeyboardInterrupt
+
+    # Defer an interruption during spawn until the helper owns the new group.
+    handlers = {signum: signal.signal(signum, interrupt)
+                for signum in (signal.SIGINT, signal.SIGTERM)}
     try:
-        # File-backed stdin lets the timeout apply even if the worker never reads.
-        with tempfile.TemporaryFile() as stdin:
-            stdin.write(json.dumps(packet, separators=(",", ":")).encode("utf-8"))
-            stdin.seek(0)
-            with subprocess.Popen(argv, cwd=root, stdin=stdin, stdout=sys.stderr,
-                                  stderr=sys.stderr) as worker:
-                reply["worker_started"] = True
-                deadline = time.monotonic() + timeout
-                while True:
-                    remaining = max(0, deadline - time.monotonic())
-                    try:
-                        # Bound each wait to fit platform millisecond APIs.
-                        reply["worker_exit"] = worker.wait(timeout=min(remaining, 2**20))
-                        return reply, int(reply["worker_exit"] != 0)
-                    except subprocess.TimeoutExpired:
-                        if time.monotonic() >= deadline:
-                            worker.kill()
-                            reply.update(worker_exit=worker.wait(), timed_out=True)
-                            return reply, 1
+        payload = json.dumps(packet, separators=(",", ":")).encode("utf-8")
+        with subprocess.Popen(argv, cwd=root, stdin=subprocess.PIPE, stdout=sys.stderr,
+                              stderr=sys.stderr, start_new_session=True) as worker:
+            reply["worker_started"] = True
+            try:
+                try:
+                    communicating = True
+                    if interruption is None:
+                        worker.communicate(input=payload, timeout=timeout)
+                finally:
+                    communicating = False
+            except subprocess.TimeoutExpired:
+                reply["timed_out"] = True
+            finally:
+                # A finished group leader can leave descendants holding stderr.
+                try:
+                    os.killpg(worker.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                reply["worker_exit"] = worker.wait()
+        return reply, int(reply.get("timed_out", False) or reply["worker_exit"] != 0)
     except (OSError, ValueError) as error:
         reply["error"] = str(error)
         return reply, 2
+    finally:
+        for signum, previous in handlers.items():
+            signal.signal(signum, previous)
+        if interruption is not None:
+            signal.signal(interruption, signal.SIG_DFL)
+            signal.raise_signal(interruption)
 
 
 def main():
@@ -419,7 +447,8 @@ def main():
         if invoking:
             require(args.timeout is not None, "Invoke requires --timeout")
             timeout = float(args.timeout)
-            require(math.isfinite(timeout) and timeout > 0, "Timeout must be finite and positive")
+            require(0 < timeout <= MAX_WORKER_TIMEOUT,
+                    f"Timeout must be finite, positive, and at most {MAX_WORKER_TIMEOUT:,} seconds")
             require(worker_args and worker_args[0], "Invoke requires --worker PROGRAM ARG...")
         if checking_card:
             raw = args.checkpoint.read_bytes()
