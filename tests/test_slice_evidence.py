@@ -195,6 +195,21 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertIn(b'**NO_LOCAL_REFERENCES**', self.doc.read_bytes())
         self.assertNotIn(b'#sdd-check-s01-red-v1', self.doc.read_bytes())
 
+    def test_publish_ignores_old_facts_through_case_insensitive_input_alias(self):
+        alias = self.doc.with_name('Tasks.md')
+        if not alias.exists() or not alias.samefile(self.doc):
+            self.skipTest('requires a case-insensitive directory')
+        original = self.record()
+        self.add_link(original)
+        args = self.publish_command('design/tasks.md', 'design/Tasks.md')
+        self.invoke(args)
+        with_old_facts = self.doc.read_bytes().replace(original['link'].encode('ascii'), b'', 1)
+        self.doc.write_bytes(with_old_facts)
+        self.assertEqual(self.invoke(args + ['--check'], 2)['status'], 'INVALID')
+        self.assertEqual(self.doc.read_bytes(), with_old_facts)
+        self.assertTrue(self.invoke(args, 2)['updated'])
+        self.assertNotIn(b'#sdd-check-s01-red-v1', self.doc.read_bytes())
+
     def test_publish_refuses_report_declared_as_linked_record_source(self):
         report = self.root / 'design/review.md'
         source = b'# Report is also tested input\n'
@@ -219,6 +234,60 @@ runpy.run_path(sys.argv[0], run_name='__main__')
             stream.write(b'\n## sdd-check-s01-red-v1' + record_text)
         self.assertFalse(self.invoke(self.publish_command(), 2)['updated'])
         self.assertEqual(report.read_bytes(), original)
+
+    def test_publish_refuses_report_with_unresolved_record_provenance(self):
+        report = self.root / 'design/review.md'
+        original = b'# Declared source\n'
+        report.write_bytes(original)
+        self.add_link(self.record(options=('--source', 'design/review.md')))
+        recorded = self.log.read_bytes()
+        for damaged in (
+            recorded.replace(b'{"type":"start"', b'!{"type":"start"', 1),
+            recorded.replace(b'## sdd-check-s01-red-v1', b'##  sdd-check-s01-red-v1', 1),
+            b'# Lost check record\n',
+        ):
+            with self.subTest(damaged=damaged[:85]):
+                self.log.write_bytes(damaged)
+                self.assertFalse(self.invoke(self.publish_command(), 2)['updated'])
+                self.assertEqual(report.read_bytes(), original)
+                self.assertEqual(self.log.read_bytes(), damaged)
+
+    def test_publish_refuses_report_reachable_through_declared_source_symlink(self):
+        report = self.root / 'design/review.md'
+        source_directory = self.root / 'tested'
+        source_directory.mkdir()
+        tested = source_directory / report.name
+        tested.write_text('# Original tested source\n', encoding='utf-8')
+        self.add_link(self.record(options=('--source', 'tested/review.md')))
+        tested.unlink()
+        original = b'# Judgment to preserve\n'
+        report.write_bytes(original)
+        try:
+            tested.symlink_to(report)
+        except OSError as exc:
+            self.skipTest(str(exc))
+        p = subprocess.run(self.publish_command(), capture_output=True, timeout=12)
+        self.assertEqual(report.read_bytes(), original)
+        self.assertEqual(p.returncode, 2, (p.stdout, p.stderr))
+        self.assertFalse(json.loads(p.stdout)['updated'])
+
+    def test_publish_refuses_missing_report_reachable_through_declared_source_ancestor(self):
+        report = self.root / 'design/review.md'
+        source_directory = self.root / 'tested'
+        source_directory.mkdir()
+        tested = source_directory / report.name
+        tested.write_text('# Original tested source\n', encoding='utf-8')
+        self.add_link(self.record(options=('--source', 'tested/review.md')))
+        tested.unlink()
+        source_directory.rmdir()
+        try:
+            source_directory.symlink_to(report.parent, target_is_directory=True)
+        except OSError as exc:
+            self.skipTest(str(exc))
+        p = subprocess.run(self.publish_command(), capture_output=True, timeout=12)
+        self.assertFalse(report.exists())
+        self.assertEqual(p.returncode, 2, (p.stdout, p.stderr))
+        self.assertFalse(json.loads(p.stdout)['updated'])
 
     def test_publish_refuses_log_targets_even_without_a_citation_to_that_log(self):
         self.add_link(self.record())
@@ -275,6 +344,17 @@ runpy.run_path(sys.argv[0], run_name='__main__')
                 report.write_bytes(before)
                 self.assertFalse(self.invoke(self.publish_command(), 2)['updated'])
                 self.assertEqual(report.read_bytes(), before)
+
+    def test_publish_preserves_marker_example_inside_nested_html_code(self):
+        self.add_link(self.record())
+        report = self.root / 'design/review.md'
+        before = (b'<div class="with > inside"><pre>\n' + FACTS_START + b'\nHuman example.\n'
+                  + FACTS_END + b'\n</pre></div>\n')
+        report.write_bytes(before)
+        p = subprocess.run(self.publish_command(), capture_output=True, timeout=12)
+        self.assertEqual(report.read_bytes(), before)
+        self.assertEqual(p.returncode, 2, (p.stdout, p.stderr))
+        self.assertFalse(json.loads(p.stdout)['updated'])
 
     def test_publish_does_not_replace_report_changed_during_atomic_write(self):
         self.add_link(self.record())

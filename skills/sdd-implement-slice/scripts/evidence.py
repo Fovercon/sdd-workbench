@@ -40,7 +40,9 @@ REVIEW_TABLE_HEADER = ('| Check | Exact command or source | Result | Currency / 
 FACTS_START = '<!-- sdd-evidence-facts:start -->'
 FACTS_END = '<!-- sdd-evidence-facts:end -->'
 FACTS_MARKER = re.compile(r'(?:<!--[ \t]*|^[ \t]*<![- \t]*)sdd-evidence-facts\b', re.IGNORECASE)
-HTML_CODE = re.compile(r'^ {0,3}<(pre|code|script|style|textarea)(?:[ \t>]|$)', re.IGNORECASE)
+HTML_TAG = r"""<[a-z](?:[^<>'"]|'[^']*'|"[^"]*")*>"""
+HTML_CODE = re.compile(rf'^ {{0,3}}(?:{HTML_TAG}[ \t]*)*?'
+                       r'<(pre|code|script|style|textarea)(?:[ \t>/]|$)', re.IGNORECASE)
 
 
 def now():
@@ -322,27 +324,10 @@ def record_rows(text, index, blocks):
     return fence, close, rows
 
 
-def protect_declared_sources(lines, paths):
-    if paths is None or not lines:
-        return
-    # Even a broken or unsealed record can name a file we must preserve.
-    try:
-        start = json.loads(lines[0])
-    except ValueError:
-        return
-    if isinstance(start, dict) and start.get('type') == 'start' and isinstance(start.get('sources'), dict):
-        for name in start['sources']:
-            try:
-                paths.add(safe_name(name))
-            except ValueError:
-                pass
-
-
-def parse_record(text, index, anchor, blocks, protected_paths=None):
+def parse_record(text, index, anchor, blocks, declared=None):
     if text.split('\n')[index].rstrip('\r') != f'## {anchor}':
         raise ValueError('Not a generated evidence heading')
     _, close, lines = record_rows(text, index, blocks)
-    protect_declared_sources(lines, protected_paths)
     if close is None:
         return {'history':'INCOMPLETE'}
     if not lines:
@@ -372,6 +357,8 @@ def parse_record(text, index, anchor, blocks, protected_paths=None):
             raise ValueError('Invalid source fingerprint')
         if after[name] is not None and (not isinstance(after[name], str) or not SHA.fullmatch(after[name])):
             raise ValueError('Invalid closing fingerprint')
+    if declared is not None:
+        declared.update(safe_name(name) for name in before)
     for item in records[1:-1]:
         if not isinstance(item, dict) or item.get('type') not in ('stdout','stderr') or not isinstance(item.get('data'),str):
             raise ValueError('Malformed output record')
@@ -422,15 +409,19 @@ def verify(root, document, *, document_text=None, protected_paths=None):
             docs[name] = text, markdown(text)
         return docs[name]
     results = list(doc(document)[1][5])
+    unresolved = []
     for target in doc(document)[1][1]:
         row = {'target':target}
+        declared = None
         try:
             url = urlsplit(target)
             if url.scheme in ('http','https','mailto'):
                 continue
-            path, anchor = reference_location(document, url)
-            helper = anchor.startswith(PREFIX)
+            helper = unquote(url.fragment).startswith(PREFIX)
             if helper and protected_paths is not None:
+                declared = set()
+            path, anchor = reference_location(document, url)
+            if declared is not None:
                 protected_paths.add(path)
             if not anchor:
                 checked_stat(root, path)
@@ -443,17 +434,10 @@ def verify(root, document, *, document_text=None, protected_paths=None):
                     row['history'] = 'MISSING_ANCHOR'
                 elif helper and (len(possible) > 1 or (possible and possible[0][0] != resolved)):
                     row['history'] = 'AMBIGUOUS'
-                    if protected_paths is not None:
-                        for index, _ in possible:
-                            try:
-                                _, _, lines = record_rows(text, index, blocks)
-                            except ValueError:
-                                continue
-                            protect_declared_sources(lines, protected_paths)
                 elif not helper:
                     row['history'] = 'LINK_OK'
                 else:
-                    row.update(parse_record(text, resolved, anchor, blocks, protected_paths))
+                    row.update(parse_record(text, resolved, anchor, blocks, declared))
                     if row['history'] == 'RECORDED':
                         row['sources'] = {}
                         for name, old in row.pop('before').items():
@@ -471,7 +455,14 @@ def verify(root, document, *, document_text=None, protected_paths=None):
             row['history'] = 'MISSING_FILE'
         except (ValueError, OSError, UnicodeError) as exc:
             row.update(history='INVALID', error=str(exc))
+        if declared is not None:
+            if declared:
+                protected_paths.update(declared)
+            else:
+                unresolved.append(f'{target!r}: {row.get("error", row["history"])}')
         results.append(row)
+    if unresolved:
+        raise ValueError('Could not establish declared sources for ' + ', '.join(unresolved))
     if not results:
         return {'status':'NO_LOCAL_REFERENCES', 'links':[]}, 2
     valid = all(x['history'] in ('LINK_OK','RECORDED') for x in results)
@@ -715,6 +706,29 @@ def replace_report(root, name, text, previous, parent):
             raise
 
 
+def check_protected_paths(root, name, previous, protected):
+    report = root / name
+    for path in sorted(protected):
+        try:
+            resolved = (root / path).resolve(strict=False)
+        except RuntimeError as exc:
+            raise ValueError(f'Cannot resolve linked log or declared source {path!r}') from exc
+        if not resolved.is_relative_to(root):
+            raise ValueError(f'Linked log or declared source resolves outside the project: {path!r}')
+        if os.path.normcase(resolved) == os.path.normcase(report):
+            raise ValueError('Refusing to publish into a linked log or declared source')
+        try:
+            info = resolved.stat()
+        except FileNotFoundError:
+            # A dangling alias can still name a report that would be created.
+            # Treat case variants conservatively when neither leaf exists.
+            if previous is None and str(resolved).casefold() == str(report).casefold():
+                raise ValueError('Report may alias a missing declared source')
+        else:
+            if previous is not None and os.path.samestat(info, previous):
+                raise ValueError('Report aliases a linked log or declared source')
+
+
 def publish(root, args):
     name = safe_name(args.report_from)
     document = safe_name(args.document)
@@ -727,22 +741,15 @@ def publish(root, args):
         with opened(root, name) as stream:
             text = stream.read().decode('utf-8')
     bounds = facts_bounds(text)
-    proof = text if document == name and previous is not None else read_markdown(root, document)
-    if bounds and document == name:
+    input_info = checked_stat(root, document)
+    same_document = previous is not None and os.path.samestat(input_info, previous)
+    proof = text if same_document else read_markdown(root, document)
+    if bounds and same_document:
         start, _, _, after = bounds
         proof = text[:start] + text[after:]
     protected = set()
     data, _ = verify(root, document, document_text=proof, protected_paths=protected)
-    for path in protected:
-        if os.path.normcase(path) == os.path.normcase(name):
-            raise ValueError('Refusing to publish into a linked log or declared source')
-        if previous is not None:
-            try:
-                info = checked_stat(root, path)
-            except (OSError, ValueError):
-                continue
-            if os.path.samestat(info, previous):
-                raise ValueError('Report aliases a linked log or declared source')
+    check_protected_paths(root, name, previous, protected)
     selection, code = current_selection(root, document, data, [args.current])
     data['current_selection'] = selection
     table = verification_report(root, document, name, data)
