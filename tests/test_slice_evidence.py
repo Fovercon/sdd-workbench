@@ -348,13 +348,33 @@ runpy.run_path(sys.argv[0], run_name='__main__')
     def test_publish_preserves_marker_example_inside_nested_html_code(self):
         self.add_link(self.record())
         report = self.root / 'design/review.md'
-        before = (b'<div class="with > inside"><pre>\n' + FACTS_START + b'\nHuman example.\n'
-                  + FACTS_END + b'\n</pre></div>\n')
-        report.write_bytes(before)
-        p = subprocess.run(self.publish_command(), capture_output=True, timeout=12)
-        self.assertEqual(report.read_bytes(), before)
-        self.assertEqual(p.returncode, 2, (p.stdout, p.stderr))
-        self.assertFalse(json.loads(p.stdout)['updated'])
+        for opening in (b'<div class="with > inside"><pre>',
+                        b'<div>Example:<pre>',
+                        b'<div><code>example</code><pre>',
+                        b'<div>\nExample: `<pre>`'):
+            with self.subTest(opening=opening):
+                before = opening + b'\n' + FACTS_START + b'\nHuman example.\n' + FACTS_END + b'\n</pre></div>\n'
+                report.write_bytes(before)
+                result = subprocess.run(self.publish_command(), capture_output=True, timeout=12)
+                self.assertEqual(report.read_bytes(), before)
+                self.assertEqual(result.returncode, 2, (result.stdout, result.stderr))
+                self.assertFalse(json.loads(result.stdout)['updated'])
+
+    def test_publish_check_preserves_markdown_inline_html_literals(self):
+        report = self.root / 'design/review.md'
+        report.write_bytes(b'# Review\n\nThe literal `<pre>` stands for a code example.\n')
+        options = ()
+        if os.name != 'nt':
+            literal_source = '<pre>.md'
+            (self.root / literal_source).write_text('# Source\n', encoding='utf-8')
+            options = ('--source', literal_source)
+        self.add_link(self.record(options=options))
+        self.invoke(self.publish_command())
+        published = report.read_bytes()
+        if options:
+            self.assertIn(b'`<pre>.md` MATCH', published)
+        self.assertEqual(self.invoke(self.publish_command(check=True))['status'], 'MATCH')
+        self.assertEqual(report.read_bytes(), published)
 
     def test_publish_does_not_replace_report_changed_during_atomic_write(self):
         self.add_link(self.record())

@@ -4,6 +4,7 @@ import argparse
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
+from html.parser import HTMLParser
 import json
 import math
 import os
@@ -40,9 +41,16 @@ REVIEW_TABLE_HEADER = ('| Check | Exact command or source | Result | Currency / 
 FACTS_START = '<!-- sdd-evidence-facts:start -->'
 FACTS_END = '<!-- sdd-evidence-facts:end -->'
 FACTS_MARKER = re.compile(r'(?:<!--[ \t]*|^[ \t]*<![- \t]*)sdd-evidence-facts\b', re.IGNORECASE)
-HTML_TAG = r"""<[a-z](?:[^<>'"]|'[^']*'|"[^"]*")*>"""
-HTML_CODE = re.compile(rf'^ {{0,3}}(?:{HTML_TAG}[ \t]*)*?'
-                       r'<(pre|code|script|style|textarea)(?:[ \t>/]|$)', re.IGNORECASE)
+HTML_RAW_TEXT = {'script', 'style', 'textarea'}
+HTML_CODE = HTML_RAW_TEXT | {'pre', 'code'}
+# Markdown treats the contents of these HTML blocks as raw through the next
+# blank line. Backticks in them do not suppress HTML tag parsing.
+HTML_BLOCK = re.compile(
+    r'^ {0,3}</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|'
+    r'dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|'
+    r'head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|'
+    r'p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=[ \t/>]|$)',
+    re.IGNORECASE)
 
 
 def now():
@@ -176,8 +184,8 @@ def continue_containers(line, containers):
     return line, len(containers)
 
 
-def inline_prose(line):
-    """Hide code brackets without changing source offsets or label identity."""
+def inline_prose(line, hidden='[]'):
+    """Mask punctuation in code spans while preserving source offsets."""
     parts, cursor = [], 0
     for opening in re.finditer(r'`+', line):
         start = opening.start()
@@ -189,10 +197,46 @@ def inline_prose(line):
         closing = re.search(r'(?<!`)' + re.escape(opening[0]) + r'(?!`)', line[opening.end():])
         if closing:
             end = opening.end() + closing.end()
-            parts.extend((line[cursor:start], line[start:end].replace('[', '\x00').replace(']', '\x00')))
+            span = line[start:end]
+            for character in hidden:
+                span = span.replace(character, '\x00')
+            parts.extend((line[cursor:start], span))
             cursor = end
     parts.append(line[cursor:])
     return ''.join(parts)
+
+
+class ReportHTML(HTMLParser):
+    """Track HTML code visibility while locating managed Markdown comments."""
+
+    def reset(self):
+        super().reset()
+        self.code_tags = []
+        self.raw_block = False
+        self.marker = False
+
+    def feed_line(self, line):
+        self.marker = False
+        self.raw_block = bool(line.strip()) and (self.raw_block or bool(HTML_BLOCK.match(line)))
+        if not self.code_tags and not self.raw_block:
+            line = inline_prose(line, '<>')
+            line = re.sub(r'(?<!\\)(?:\\\\)*\\<', lambda escaped: escaped[0][:-1] + '\x00', line)
+        self.feed(line + '\n')
+
+    def handle_starttag(self, tag, attrs):
+        if tag in HTML_CODE and not (self.code_tags and self.code_tags[-1] in HTML_RAW_TEXT):
+            self.code_tags.append(tag)
+
+    def handle_startendtag(self, tag, attrs):
+        # None of the protected code elements is an HTML void element.
+        self.handle_starttag(tag, attrs)
+
+    def handle_endtag(self, tag):
+        if self.code_tags and self.code_tags[-1] == tag:
+            self.code_tags.pop()
+
+    def handle_comment(self, data):
+        self.marker = f'<!--{data}-->' in (FACTS_START, FACTS_END)
 
 
 def markdown(text, *, fact_markers=None):
@@ -203,7 +247,7 @@ def markdown(text, *, fact_markers=None):
     previous = None
     containers = []
     paragraph = False
-    html_code = None
+    html = ReportHTML() if fact_markers is not None else None
     for i, raw in enumerate(text.split('\n')):
         raw = raw.rstrip('\r')
         line, depth = continue_containers(raw.expandtabs(4), containers)
@@ -211,13 +255,18 @@ def markdown(text, *, fact_markers=None):
             # A fenced block in a list or quote ends when its container ends.
             del containers[depth:]
             opened_fence = None
-            html_code = None
+            if html is not None:
+                html.reset()
         elif opened_fence:
             start, delimiter = opened_fence
             match = FENCE.match(line)
             if match and match[1][0] == delimiter[0] and len(match[1]) >= len(delimiter) and not match[2].strip():
                 blocks[start] = i
                 opened_fence = None
+            continue
+        if html is not None and html.code_tags:
+            html.feed_line(line)
+            paragraph = False
             continue
         while not comment:
             quote = QUOTE.match(line)
@@ -237,16 +286,12 @@ def markdown(text, *, fact_markers=None):
         # new block. Both its four columns and fences are container-relative.
         if line.startswith('    ') and not paragraph and not comment:
             continue
-        if fact_markers is not None and not comment:
-            opening = HTML_CODE.match(line) if html_code is None else None
-            if opening:
-                html_code = opening[1].casefold()
-            if html_code is not None:
-                if re.search(rf'</{html_code}[ \t]*>', line, re.IGNORECASE):
-                    html_code = None
+        if html is not None and not FENCE.match(line):
+            html.feed_line(line)
+            if html.code_tags:
                 paragraph = False
                 continue
-            if not containers and raw in (FACTS_START, FACTS_END):
+            if html.marker and not comment and not containers and raw in (FACTS_START, FACTS_END):
                 fact_markers.add(i)
         if comment:
             if '-->' not in line:
@@ -293,7 +338,7 @@ def markdown(text, *, fact_markers=None):
                 start, end = match.span(4 if ref else 1)
                 references.append((False, ' '.join(line[start:end].casefold().split())))
     links = [ref if direct else definitions[ref] for direct, ref in references if direct or ref in definitions]
-    return heads, links, blocks, opened_fence, comment or html_code is not None, unsupported
+    return heads, links, blocks, opened_fence, comment or bool(html and html.code_tags), unsupported
 
 
 def heading_ids(heads):
