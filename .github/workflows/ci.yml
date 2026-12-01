@@ -32,8 +32,18 @@ jobs:
         run: |
           import sys, unittest
           sys.dont_write_bytecode = True
-          result = unittest.TextTestRunner(verbosity=2).run(
+          class EvidenceResult(unittest.TextTestResult):
+              case_alias_passed = False
+              def addSuccess(self, test):
+                  super().addSuccess(test)
+                  if test.id().endswith('.test_publish_ignores_old_facts_through_case_insensitive_input_alias'):
+                      self.case_alias_passed = True
+                      print(f'::notice title=Case-insensitive source protection::{test.id()} passed', flush=True)
+          result = unittest.TextTestRunner(verbosity=2, resultclass=EvidenceResult).run(
               unittest.defaultTestLoader.discover('tests'))
+          if sys.platform == 'win32' and not result.case_alias_passed:
+              print('::error title=Required Windows coverage::Case-insensitive source protection did not pass', flush=True)
+              sys.exit(1)
           for test, detail in result.failures + result.errors:
               message = detail.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
               print(f'::error title={test.id()}::{message}', flush=True)
@@ -49,8 +59,18 @@ jobs:
               message = detail.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
               print(f'::error title={test.id()}::{message}', flush=True)
           sys.exit(not result.wasSuccessful())
-      - if: runner.os != 'Windows'
-        run: python -B -m unittest discover -s skills/sdd-workflow-router/tests -v
+      - name: Verify router regressions
+        if: runner.os != 'Windows'
+        shell: python
+        run: |
+          import sys, unittest
+          sys.dont_write_bytecode = True
+          result = unittest.TextTestRunner(verbosity=2).run(
+              unittest.defaultTestLoader.discover('skills/sdd-workflow-router/tests'))
+          for test, detail in result.failures + result.errors:
+              message = detail.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+              print(f'::error title={test.id()}::{message}', flush=True)
+          sys.exit(not result.wasSuccessful())
       - name: Check portable checkpoint diagnostics and unsupported invocation
         if: runner.os == 'Windows'
         run: python -B -m unittest discover -s skills/sdd-workflow-router/tests -p test_sdd_loop.py -v
