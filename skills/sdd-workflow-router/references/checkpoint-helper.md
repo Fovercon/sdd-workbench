@@ -2,6 +2,7 @@
 
 - [Commands and checkpoint fields](#commands-and-checkpoint-fields)
 - [Check one card before dispatch](#check-one-card-before-dispatch)
+- [Invoke one authorized worker](#invoke-one-authorized-worker)
 - [Current prerequisite proof](#current-prerequisite-proof)
 
 ## Commands and checkpoint fields
@@ -43,8 +44,8 @@ The helper deliberately fails closed on malformed checkpoints, cycles, unknown d
 
 ## Check one card before dispatch
 
-For a RUN already using a checkpoint, check the next authorized card before
-invoking the slice worker. Pass its exact slice ID and project-relative path.
+Use `dispatch` for read-only inspection of an authorized card in a
+checkpoint-backed RUN. Pass its exact slice ID and project-relative path.
 
 ```bash
 python3 /path/to/sdd-workflow-router/scripts/sdd_loop.py dispatch /path/to/project/loop.json --root /path/to/project --slice S02 --card design/tasks.md
@@ -88,6 +89,42 @@ the angle-bracket values with the actual hashes and identity.
   }
 }
 ```
+
+## Invoke one authorized worker
+
+Use `invoke` in a checkpoint-backed RUN with a callable worker. Supply the
+worker program and arguments from the current controller's authorization.
+Place `--worker` last among the helper options. Every following argument
+belongs to the worker. Give `--timeout` a finite positive number of seconds.
+
+```bash
+python3 /path/to/sdd-workflow-router/scripts/sdd_loop.py invoke /path/to/project/loop.json --root /path/to/project --slice S02 --card design/tasks.md --timeout 120 --worker /path/to/authorized-worker
+```
+
+On `READY`, the helper launches the worker once with the project root as its
+working directory. The worker receives the full dispatch packet as UTF-8 JSON
+on stdin, including the SHA-256 of the exact checkpoint bytes examined for
+that launch. Read stdin through EOF. Both worker output streams go to the
+helper's stderr. The helper writes one compact JSON result to stdout.
+
+| Result field | Meaning |
+|---|---|
+| `dispatch` | Packet for this invocation's gate decision. |
+| `worker_started` | Whether the helper started the worker process. |
+| `worker_exit` | The worker's actual process exit code, or `null` when it did not start. A signal exit on POSIX is negative. |
+| `timed_out` | Present and `true` after the helper terminates and reaps a direct worker that exceeded its deadline. |
+| `error` | Diagnostic when the helper could not run the worker after a `READY` decision. |
+
+Exit 0 means the gate was ready and the worker exited 0 within the invocation.
+Exit 1 means the gate blocked, the worker exited nonzero, or the worker timed
+out. Exit 2 means invalid input or launch failure. Argument syntax errors use
+the CLI usage diagnostic on stderr.
+
+The gate covers launches through this entry point. If the host exposes its
+worker only through a native interface, use the read-only `dispatch` packet
+for the handoff and account for the separate launch in the controller. Assess
+the actual result and record slice closure only when its obligations are met.
+Checkpoint updates remain the controller's responsibility.
 
 ## Current prerequisite proof
 

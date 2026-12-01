@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
-"""Read-only checkpoint gate checker. The Agent performs and assesses the work."""
+"""Check checkpoint gates and invoke one authorized slice worker."""
 import argparse
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
+import subprocess
+import sys
+import tempfile
+import time
 
 
 def digest(value):
@@ -355,35 +360,89 @@ def dispatch(state, root, slice_id, card_path):
     return {**reply, "status": "READY"}
 
 
+def invoke(packet, root, argv, timeout):
+    reply = {"dispatch": packet, "worker_started": False, "worker_exit": None}
+    if packet["status"] != "READY":
+        return reply, 1 if packet["status"] == "BLOCKED" else 2
+    try:
+        # File-backed stdin lets the timeout apply even if the worker never reads.
+        with tempfile.TemporaryFile() as stdin:
+            stdin.write(json.dumps(packet, separators=(",", ":")).encode("utf-8"))
+            stdin.seek(0)
+            with subprocess.Popen(argv, cwd=root, stdin=stdin, stdout=sys.stderr,
+                                  stderr=sys.stderr) as worker:
+                reply["worker_started"] = True
+                deadline = time.monotonic() + timeout
+                while True:
+                    remaining = max(0, deadline - time.monotonic())
+                    try:
+                        # Bound each wait to fit platform millisecond APIs.
+                        reply["worker_exit"] = worker.wait(timeout=min(remaining, 2**20))
+                        return reply, int(reply["worker_exit"] != 0)
+                    except subprocess.TimeoutExpired:
+                        if time.monotonic() >= deadline:
+                            worker.kill()
+                            reply.update(worker_exit=worker.wait(), timed_out=True)
+                            return reply, 1
+    except (OSError, ValueError) as error:
+        reply["error"] = str(error)
+        return reply, 2
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("status", "identity", "dispatch"))
+    parser.add_argument("operation", choices=("status", "identity", "dispatch", "invoke"))
     parser.add_argument("checkpoint", type=Path)
     parser.add_argument("--root", required=True, type=Path)
     parser.add_argument("--slice")
     parser.add_argument("--card")
-    args = parser.parse_args()
-    if args.operation != "dispatch" and (args.slice is not None or args.card is not None):
-        parser.error("--slice and --card apply only to dispatch")
+    parser.add_argument("--timeout", metavar="SECONDS")
+    parser.add_argument("--worker", action="store_true", help="final option, followed by PROGRAM ARG...")
+    helper_args = sys.argv[1:]
+    worker_args = None
+    for index, arg in enumerate(helper_args):
+        if arg == "--":
+            break
+        if arg == "--worker":
+            # Preserve literal "--" and all other worker arguments unchanged.
+            helper_args, worker_args = helper_args[:index + 1], helper_args[index + 1:]
+            break
+    args = parser.parse_args(helper_args)
+    invoking = args.operation == "invoke"
+    checking_card = invoking or args.operation == "dispatch"
+    if not checking_card and (args.slice is not None or args.card is not None):
+        parser.error("--slice and --card apply only to dispatch and invoke")
+    if not invoking and (args.timeout is not None or args.worker):
+        parser.error("--timeout and --worker apply only to invoke")
+    timeout = None
     try:
-        if args.operation == "dispatch":
+        if invoking:
+            require(args.timeout is not None, "Invoke requires --timeout")
+            timeout = float(args.timeout)
+            require(math.isfinite(timeout) and timeout > 0, "Timeout must be finite and positive")
+            require(worker_args and worker_args[0], "Invoke requires --worker PROGRAM ARG...")
+        if checking_card:
             raw = args.checkpoint.read_bytes()
             output = dispatch(json.loads(raw), args.root, args.slice, args.card)
             output["checkpoint_sha256"] = hashlib.sha256(raw).hexdigest()
-            print(json.dumps(output, ensure_ascii=False, indent=2))
-            return 0 if output["status"] == "READY" else 1
-        state = json.loads(args.checkpoint.read_text())
-        validate(state)
-        output = identities(state, args.root) if args.operation == "identity" else route(state, args.root)
-        print(json.dumps(output, ensure_ascii=False, indent=2))
-        return 0
+            code = int(output["status"] != "READY")
+        else:
+            state = json.loads(args.checkpoint.read_text())
+            validate(state)
+            output = identities(state, args.root) if args.operation == "identity" else route(state, args.root)
+            code = 0
     except (KeyError, TypeError, ValueError, OSError, RecursionError) as error:
         output = {"status": "INVALID", "slice": args.slice, "card": {"path": args.card},
-                  "reason": str(error)} if args.operation == "dispatch" else {
+                  "reason": str(error)} if checking_card else {
                       "action": "STOP_INVALID_STATE", "reason": str(error),
                   }
-        print(json.dumps(output, ensure_ascii=False))
-        return 2
+        code = 2
+    if invoking:
+        output, code = invoke(output, args.root, worker_args, timeout)
+        print(json.dumps(output, separators=(",", ":")))
+    else:
+        print(json.dumps(output, ensure_ascii=False, indent=None if code == 2 else 2))
+    return code
 
 
 if __name__ == "__main__":

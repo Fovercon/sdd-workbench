@@ -1,3 +1,4 @@
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -224,7 +225,7 @@ class LoopGates(LoopFixture):
         self.assertEqual(json.loads(result.stdout)["action"], "STOP_INVALID_STATE")
 
 
-class DispatchGate(LoopFixture):
+class DispatchFixture(LoopFixture):
     def setUp(self):
         super().setUp()
         self.planned()
@@ -249,6 +250,8 @@ class DispatchGate(LoopFixture):
         edge["verification"] = proof
         return proof
 
+
+class DispatchGate(DispatchFixture):
     def dispatch(self, code, *, card="tasks.md", slice_id="S2"):
         checkpoint = self.root / "loop.json"
         checkpoint.write_text(json.dumps(self.state))
@@ -414,6 +417,187 @@ class DispatchGate(LoopFixture):
         except (OSError, NotImplementedError) as error:
             self.skipTest(str(error))
         self.dispatch(2, card="a")
+
+
+class InvokeGate(DispatchFixture):
+    def setUp(self):
+        super().setUp()
+        self.checkpoint = self.root / "loop.json"
+        self.witness = self.root / "started.jsonl"
+        self.artifact("child.py", r"""
+import json
+from pathlib import Path
+import sys
+from time import sleep
+
+with Path("started.jsonl").open("a", encoding="utf-8") as witness:
+    witness.write(json.dumps({
+        "packet": json.load(sys.stdin.buffer),
+        "argv": sys.argv[1:],
+        "cwd": str(Path.cwd()),
+    }) + "\n")
+print("child stdout", flush=True)
+print("child stderr", file=sys.stderr, flush=True)
+if sys.argv[1] == "wait":
+    sleep(30)
+raise SystemExit(int(sys.argv[1]))
+""")
+
+    def command(self, operation="invoke", *, card="tasks.md"):
+        return [sys.executable, str(SKILL / "scripts/sdd_loop.py"), operation,
+                str(self.checkpoint), "--root", str(self.root),
+                "--slice", "S2", "--card", card]
+
+    def invoke(self, code, *, options=None, card="tasks.md"):
+        # The file bytes deliberately differ from a canonical JSON serialization.
+        raw = (json.dumps(self.state, indent=2) + "\n").encode("utf-8")
+        self.checkpoint.write_bytes(raw)
+        if options is None:
+            options = ["--timeout", "5", "--worker", sys.executable, "child.py", "0"]
+        result = subprocess.run(self.command(card=card) + options, capture_output=True,
+                                text=True, timeout=8)
+        self.assertEqual(result.returncode, code, result.stderr or result.stdout)
+        self.assertEqual(len(result.stdout.splitlines()), 1, result.stdout)
+        self.assertEqual(self.checkpoint.read_bytes(), raw)
+        self.assertFalse((self.root / "must-not-run").exists())
+        return result, json.loads(result.stdout)
+
+    def assert_no_worker(self, reply):
+        self.assertIs(reply["worker_started"], False)
+        self.assertIsNone(reply["worker_exit"])
+        self.assertFalse(self.witness.exists())
+
+    def test_ready_invokes_once_with_exact_gate_packet_and_literal_argument_tail(self):
+        self.approve_proof()
+        argv = ["0", "--root", "different directory", "--timeout", "bad", "--",
+                "; > shell-would-write", "路径", ""]
+        result, reply = self.invoke(0, options=[
+            "--timeout", "5", "--worker", sys.executable, "child.py", *argv,
+        ])
+        dispatch_result = subprocess.run(self.command("dispatch"), capture_output=True,
+                                         text=True, timeout=8)
+        self.assertEqual(dispatch_result.returncode, 0, dispatch_result.stderr)
+        packet = json.loads(dispatch_result.stdout)
+        self.assertEqual(packet["checkpoint_sha256"],
+                         hashlib.sha256(self.checkpoint.read_bytes()).hexdigest())
+        self.assertEqual(reply["dispatch"], packet)
+        entries = self.witness.read_text().splitlines()
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(json.loads(entries[0]),
+                         {"packet": packet, "argv": argv, "cwd": str(self.root.resolve())})
+        self.assertIs(reply["worker_started"], True)
+        self.assertIs(type(reply["worker_exit"]), int)
+        self.assertEqual(reply["worker_exit"], 0)
+        self.assertEqual(result.stderr.splitlines(), ["child stdout", "child stderr"])
+        self.assertFalse((self.root / "shell-would-write").exists())
+
+    def test_missing_and_stale_prerequisite_proof_prevent_worker_start(self):
+        _, reply = self.invoke(1)
+        self.assertEqual(reply["dispatch"]["reason"], "PROOF_REQUIRED")
+        self.assert_no_worker(reply)
+        self.approve_proof()
+        (self.root / "src.py").write_text("changed dependency")
+        _, reply = self.invoke(1)
+        self.assertEqual(reply["dispatch"]["reason"], "PROOF_STALE")
+        self.assert_no_worker(reply)
+
+    def test_card_authority_decision_and_budget_blocks_prevent_worker_start(self):
+        self.approve_proof()
+        _, reply = self.invoke(1, card="other.md")
+        self.assertEqual(reply["dispatch"]["reason"], "CARD_CHANGED")
+        self.assert_no_worker(reply)
+        self.item["card"]["authorized"] = False
+        _, reply = self.invoke(1)
+        self.assertEqual(reply["dispatch"]["reason"], "STOP_AUTHORITY")
+        self.assert_no_worker(reply)
+        self.item["card"]["authorized"] = True
+        self.state["pending_decisions"] = ["User decision pending"]
+        _, reply = self.invoke(1)
+        self.assertEqual(reply["dispatch"]["reason"], "STOP_DECISION")
+        self.assert_no_worker(reply)
+        self.state["pending_decisions"] = []
+        self.state["budget"]["steps"] = self.state["budget"]["max_steps"]
+        _, reply = self.invoke(1)
+        self.assertEqual(reply["dispatch"]["reason"], "STOP_BUDGET")
+        self.assert_no_worker(reply)
+
+    def test_invalid_gate_input_prevents_worker_start(self):
+        self.approve_proof()
+        _, reply = self.invoke(2, card="../outside")
+        self.assertEqual(reply["dispatch"]["status"], "INVALID")
+        self.assert_no_worker(reply)
+
+    def test_missing_or_invalid_invoke_options_prevent_worker_start(self):
+        self.approve_proof()
+        worker = ["--worker", sys.executable, "child.py", "0"]
+        options = ([["--timeout", timeout, *worker]
+                    for timeout in ("0", "-1", "nan", "inf", "1e999", "invalid")]
+                   + [worker + ["--timeout", "5"], ["--timeout", "5"],
+                      ["--timeout", "5", "--worker"], ["--timeout", "5", "--worker", ""]])
+        for arguments in options:
+            with self.subTest(arguments=arguments):
+                _, reply = self.invoke(2, options=arguments)
+                self.assertEqual(reply["dispatch"]["status"], "INVALID")
+                self.assert_no_worker(reply)
+
+    def test_read_only_commands_reject_invoke_options(self):
+        self.checkpoint.write_text(json.dumps(self.state))
+        for operation in ("status", "identity", "dispatch"):
+            command = self.command(operation)
+            if operation != "dispatch":
+                command = command[:-4]
+            for options in (["--timeout", "5"], ["--worker", sys.executable, "child.py", "0"]):
+                with self.subTest(operation=operation, options=options):
+                    result = subprocess.run(command + options, capture_output=True, text=True,
+                                            timeout=8)
+                    self.assertEqual(result.returncode, 2, result.stdout)
+                    self.assertEqual(result.stdout, "")
+                    self.assertFalse(self.witness.exists())
+
+    def test_later_independent_slice_can_start_with_future_source_and_large_finite_timeout(self):
+        self.state["slices"][0]["done"] = False
+        self.item["depends_on"] = []
+        del self.item["prerequisites"]
+        self.state["source_files"].append("future.py")
+        _, reply = self.invoke(0, options=[
+            "--timeout", str(sys.float_info.max), "--worker", sys.executable, "child.py", "0",
+        ])
+        self.assertEqual(reply["dispatch"]["prerequisites"], {})
+        self.assertIs(reply["worker_started"], True)
+        self.assertTrue(self.witness.exists())
+        self.assertFalse((self.root / "future.py").exists())
+
+    def test_worker_nonzero_keeps_ready_gate_and_actual_exit(self):
+        self.approve_proof()
+        _, reply = self.invoke(1, options=[
+            "--timeout", "5", "--worker", sys.executable, "child.py", "17",
+        ])
+        self.assertEqual(reply["dispatch"]["status"], "READY")
+        self.assertIs(reply["worker_started"], True)
+        self.assertEqual(reply["worker_exit"], 17)
+        self.assertTrue(self.witness.exists())
+
+    def test_worker_timeout_reaps_worker_and_fails_invoke(self):
+        self.approve_proof()
+        result, reply = self.invoke(1, options=[
+            "--timeout", "0.8", "--worker", sys.executable, "child.py", "wait",
+        ])
+        self.assertEqual(reply["dispatch"]["status"], "READY")
+        self.assertIs(reply["worker_started"], True)
+        self.assertIs(reply["timed_out"], True)
+        self.assertIs(type(reply["worker_exit"]), int)
+        self.assertNotEqual(reply["worker_exit"], 0)
+        self.assertIn("child stdout", result.stderr)
+        self.assertTrue(self.witness.exists())
+
+    def test_start_failure_keeps_ready_gate_without_claiming_worker_ran(self):
+        self.approve_proof()
+        _, reply = self.invoke(2, options=[
+            "--timeout", "5", "--worker", str(self.root / "missing-program"),
+        ])
+        self.assertEqual(reply["dispatch"]["status"], "READY")
+        self.assertTrue(reply["error"])
+        self.assert_no_worker(reply)
 
 
 if __name__ == "__main__":
