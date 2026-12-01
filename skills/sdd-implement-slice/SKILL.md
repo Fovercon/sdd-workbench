@@ -87,6 +87,16 @@ Record:
 - exact stop condition for this slice;
 - excluded adjacent behaviors and later slices.
 
+Before this slice's test or production edits, resolve its actual prerequisites
+from the approved contract, current implementation and applicable evidence. A
+slice number, DONE label or receipt path alone does not establish readiness.
+A missing receipt is a proof gap: when the capability exists but its evidence is
+insufficient, use the smallest authorized verification instead of requiring
+another report. If a required capability is absent, report the prerequisite gap
+and return before starting this slice. An authorized RUN controller can select
+the prerequisite within the mission's existing authority; this worker does not
+silently absorb it.
+
 If product behavior is missing or contradictory, return `NEEDS_SPEC`. If technical state, interface, migration, verification, or rollback design is inadequate, return `NEEDS_PLAN`. Do not patch around an upstream gap.
 
 ### 2. Protect and baseline the workspace
