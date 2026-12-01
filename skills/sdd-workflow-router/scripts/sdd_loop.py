@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check checkpoint gates and invoke one authorized slice worker."""
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -23,8 +24,15 @@ def digest(value):
 def project_path(root, name):
     try:
         project = root.resolve()
-        path = (project / name).resolve()
-    except RuntimeError as error:
+        candidate = project / name
+        try:
+            path = candidate.resolve(strict=True)
+        except FileNotFoundError:
+            # A planned artifact may not exist yet. Still check its resolved location.
+            path = candidate.resolve()
+    except (RuntimeError, OSError) as error:
+        if isinstance(error, OSError) and error.errno != errno.ELOOP:
+            raise
         raise ValueError(f"Unresolvable project path: {name}") from error
     if Path(name).is_absolute() or not path.is_relative_to(project):
         raise ValueError(f"Path outside project: {name}")
