@@ -67,16 +67,6 @@ record that limit instead of silently narrowing “any” to the tested examples
 
 Prefer current, reproducible evidence. Run safe, relevant checks when the user's request and repository rules permit them. Record the exact command and result; distinguish a fresh run from a historical report.
 
-For a reused observation, keep its historical `Result` and current applicability
-in one existing Verification Evidence row. In `Currency / limitation`, name the
-record and declared files being compared before stating current support; a MATCH
-covers those files only. Elsewhere cite that row and state contract coverage or
-the remaining gap, instead of repeating identity claims in an "all match"
-summary. Base reuse on the actual assertions, contract and required environment,
-freshness or independence; a later test-file addition does not erase old
-assertions against unchanged production behavior. Keep original raw facts at
-their cited record and preserve required self-contained fields and frozen records.
-
 Select verification in proportion to risk:
 
 - deterministic logic: focused unit and component tests;
