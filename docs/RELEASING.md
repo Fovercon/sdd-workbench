@@ -13,11 +13,13 @@
 
 ## 发布步骤
 
-1. 在 `codex/*` 开发分支完成所需改动，选择本次发布范围。方法语义变化按相应 skill 的 forward 协议验证；结构与单测
-   不替代真实模型行为演练。包装变化验证包身份、安装、升级、回退与恢复即可。
-2. 执行 `python3 tools/package.py bump X.Y.Z`，同步通用清单、Codex/ZCode 清单与市场版本、Node package 和 lock 投影。
-   更新 `CHANGELOG.md` 中对应版本的日期、行为变化、兼容性和已知限制。
-3. 运行 README 中的检查，再运行相关浏览器检查：
+1. 在唯一开发分支 `codex/dev` 完成改动，审查本次发布范围。将开发专用的评测工具和实验记录与待发布改动分开提交。
+2. 在 `codex/dev` 执行 `python3 tools/package.py bump X.Y.Z`，同步通用清单、Codex/ZCode 清单与市场版本、Node package 和 lock 投影。
+   更新 `CHANGELOG.md` 中对应版本的日期、行为变化、兼容性和已知限制，提交版本与说明。
+3. 以最新 `origin/main` 为起点，在分离检出（detached HEAD）中按依赖顺序用 `git cherry-pick -x` 选取已审查的提交。
+   不另建发布分支。记录候选提交，核对相对 `origin/main` 的完整差异，再对该候选运行[开发与验证](../CONTRIBUTING.md#开发与验证)中的检查。
+   方法变化还需完成受影响技能的 forward 评测，并从 `codex/dev` 运行
+   `python3 evals/regression/run.py --profile standard --suite-ref <候选提交>`。包装变化验证包身份、安装、升级、回退与恢复。浏览器检查如下：
 
    ```sh
    npm ci
@@ -33,10 +35,12 @@
    `package-manifest.json` 绑定逐文件 SHA256 和套件版本；发行目录同时产生外部
    manifest 和 `SHA256SUMS`。`python3 tools/package.py verify dist/包名.zip`
    校验实际 ZIP 的内容。校验和证明文件一致性，不是签名。
-5. 提交版本及变更说明，确认开发分支与合入检查通过。在用户授权范围内合入 `main`，
-   核对最终提交与验证来源一致，再从该提交创建 `vX.Y.Z` 标签并推送。`Release` workflow 会再次调用完整 CI，然后按标签构建并创建 GitHub Release。
-6. 核对远端标签、Release 资产和实际下载文件的哈希。不要移动发布过的标签，
-   也不要给已经发布的版本替换内容；修正问题时发布新版本。
+5. 确认审查、候选验证和开发分支 CI 通过。若远端 `main` 已前进，重新选取和验证候选。
+   在用户授权范围内将 `main` 快进到已验证的提交并推送，等待该提交的 CI 通过。
+   核对远端 `main` 与候选提交一致，再从该提交创建并推送新标签 `vX.Y.Z`。
+   `Release` 工作流重新运行完整 CI，核对标签版本及远端 `main` 的提交后发布。
+6. 核对远端标签、Release 资产和实际下载文件的哈希。保留已有标签和资产，修正问题时发布新版本。
+   回到 `codex/dev`，合入已发布的 `origin/main`，复查开发专用文件和 CI 后同步远端开发分支。
 
 ## 验证范围
 

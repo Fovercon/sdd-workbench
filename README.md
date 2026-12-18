@@ -2,7 +2,7 @@
 
 **让 AI 编程任务的需求、设计、实现和验证有据可查。**
 
-当前版本为 **v0.6.4**。本次更新增加受控 worker 调用，以及由工具维护并复核的报告事实区。以下安装命令固定到本版本标签。`main` 用于通过验证后的发布集成，后续开发在 `codex/*` 分支进行，详见[分支约定](CONTRIBUTING.md#分支约定)。
+当前版本为 **v0.6.4**。本次更新增加受控 worker 调用，以及由工具维护并复核的报告事实区。以下安装命令固定到本版本标签。日常开发统一使用 `codex/dev`，正式发布统一使用 `main`，详见[分支约定](CONTRIBUTING.md#分支约定)。
 
 [![CI](https://github.com/Fovercon/sdd-workbench/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Fovercon/sdd-workbench/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Fovercon/sdd-workbench?color=526675)](https://github.com/Fovercon/sdd-workbench/releases/latest)
