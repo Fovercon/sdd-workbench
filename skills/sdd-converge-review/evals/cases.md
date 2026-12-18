@@ -1,5 +1,13 @@
 # Behavioral Evaluation Cases
 
+## Recorded-check consumers
+
+Use the shared [consumer-template forward protocol](../../sdd-implement-slice/evals/forward/record-once.md#consumer-template-facts)
+for existing complete invocation records. Review coverage and current
+applicability, retain failed/blocked/unrun distinctions, and keep project-required
+inline evidence. A derived coverage summary must match its actual current rows.
+Referenced observations do not replace the reviewer's contract judgment.
+
 Use these cases when revising the skill. Evaluate decisions, evidence discipline, and routing; do not require exact wording or heading matches.
 
 ## E1 — Green tests hide specification gaps
